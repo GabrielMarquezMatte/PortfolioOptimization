@@ -45,13 +45,13 @@ def test_gap_stays_a_bound_with_a_wrong_cash_multiplier() -> None:
     problem = Problem(po.Objective.UTILITY, market, {})
     result = problem.solve()
     wrong = replace(result, bound_multipliers=np.array([0.0, 0.0, 0.0, 0.25]))
-    assert optimality_gap(problem, wrong) == optimality_gap(problem, result)
+    assert optimality_gap(problem, wrong).value == optimality_gap(problem, result).value
 
 
 def test_minimum_variance_encloses() -> None:
-    bounds = minimum_variance(Problem(po.Objective.MAX_RETURN, IDENTITY, {}))
-    assert bounds is not None
-    assert all(abs(bound - Fraction(1, 2)) <= 4 * EPSILON for bound in bounds)
+    smallest = minimum_variance(Problem(po.Objective.MAX_RETURN, IDENTITY, {}))
+    assert smallest is not None
+    assert all(abs(bound - Fraction(1, 2)) <= 4 * EPSILON for bound in (smallest.low, smallest.high))
 
 
 def test_minimum_variance_of_an_infeasible_problem_is_none() -> None:
@@ -224,6 +224,18 @@ def test_feasibility_zones_of_the_volatility(volatility: float, expected: Feasib
     market = replace(IDENTITY, mu=[0.1, 0.2])
     assert feasibility_of(Problem(po.Objective.MAX_RETURN, market, {"max_volatility": volatility})) == expected
     assert feasibility_of(Problem(po.Objective.RISK_PARITY, market, {"target_volatility": volatility})) == expected
+
+
+def test_a_cap_within_the_rounding_of_the_variance_is_borderline() -> None:
+    # The smallest volatility is 0.00048000761801338; w'Sigma w loses nine digits to cancellation there.
+    market = Market(mu=[0.05, 0.1], cov=[[0.04330001, 0.058455], [0.058455, 0.07891426]])
+    zones = {
+        0.00048000761: Feasibility.INFEASIBLE,
+        0.0004800076180613818: Feasibility.BORDERLINE,
+        0.00048001: Feasibility.FEASIBLE,
+    }
+    for cap, expected in zones.items():
+        assert feasibility_of(Problem(po.Objective.MAX_RETURN, market, {"max_volatility": cap})) == expected
 
 
 def test_feasibility_zones_of_the_ratios() -> None:

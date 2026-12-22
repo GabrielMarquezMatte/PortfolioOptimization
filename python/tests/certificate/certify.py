@@ -44,14 +44,17 @@ def volatility_of(problem: Problem) -> Fraction | None:
 
 
 def volatility_zone(problem: Problem, limit: Fraction) -> Feasibility:
-    """The limit against the smallest volatility. A target above the largest one is NOT_CONVERGED, not INFEASIBLE."""
-    enclosure = minimum_variance(problem)
-    if enclosure is None:
+    """The limit against the smallest volatility, borderline within the rounding of w'Sigma w (validation.md).
+
+    A target above the largest one is NOT_CONVERGED, not INFEASIBLE.
+    """
+    smallest = minimum_variance(problem)
+    if smallest is None:
         return Feasibility.BORDERLINE
-    low, high = enclosure
-    if low > limit**2 * (1 + VARIANCE_BAND):
+    noise = 2 * DATA_ROUNDING * smallest.rounding_scale
+    if smallest.low > limit**2 + max(VARIANCE_BAND * limit**2, noise):
         return Feasibility.INFEASIBLE
-    if high <= limit**2 * (1 + 2 * DATA_ROUNDING):
+    if smallest.high + noise <= limit**2 * (1 + 4 * DATA_ROUNDING):
         return Feasibility.FEASIBLE
     return Feasibility.BORDERLINE
 
@@ -84,10 +87,12 @@ def feasibility_of(problem: Problem) -> Feasibility:
 
 def vertical_failures(problem: Problem) -> list[str]:
     """lambda_vol = -inf states that the volatility limit is the smallest volatility."""
-    limit, enclosure = volatility_of(problem), minimum_variance(problem)
-    if limit is None or enclosure is None or enclosure[0] < limit**2 * (1 - VARIANCE_BAND):
-        return ["status: lambda_vol is -inf and the limit is not the smallest volatility"]
-    return []
+    limit, smallest = volatility_of(problem), minimum_variance(problem)
+    if limit is not None and smallest is not None:
+        noise = max(VARIANCE_BAND * limit**2, 2 * DATA_ROUNDING * smallest.rounding_scale)
+        if smallest.low >= limit**2 - noise:
+            return []
+    return ["status: lambda_vol is -inf and the limit is not the smallest volatility"]
 
 
 def distance_failures(problem: Problem, result: po.Result, relative: Fraction) -> list[str]:

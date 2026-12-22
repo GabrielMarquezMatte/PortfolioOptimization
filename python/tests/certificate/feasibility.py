@@ -33,11 +33,15 @@ def linear_violations(rows: Rows, x: Vector) -> Iterator[Fraction]:
             yield (value - upper) / max(size, abs(upper))
 
 
+def variance_scale(cov: Matrix, x: Vector) -> Fraction:
+    """|x|'|Sigma||x|, the scale of the rounding of x'Sigma x: far above it when the terms cancel."""
+    magnitudes = [abs(value) for value in x]
+    return dot(magnitudes, times([[abs(value) for value in row] for row in cov], magnitudes))
+
+
 def volatility_excess(cov: Matrix, x: Vector, volatility: Fraction) -> Fraction:
     """(vol(x) - s) / s to first order, in the scale of the rounding of x'Sigma x."""
-    magnitudes = [abs(value) for value in x]
-    rounding_scale = dot(magnitudes, times([[abs(value) for value in row] for row in cov], magnitudes))
-    return (dot(x, times(cov, x)) - volatility**2) / (2 * max(volatility**2, rounding_scale))
+    return (dot(x, times(cov, x)) - volatility**2) / (2 * max(volatility**2, variance_scale(cov, x)))
 
 
 def volatility_violation(problem: Problem, x: Vector) -> Fraction:

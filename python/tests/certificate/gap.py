@@ -2,11 +2,11 @@
 
 import math
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from fractions import Fraction
 
 from exact_problem import RATIOS, Problem, Rows, covariance_of, excess_of, quadratic_of, rows_of
-from feasibility import TOLERANCE, largest
+from feasibility import TOLERANCE, largest, variance_scale
 from rationals import ONE, ZERO, Matrix, Vector, dot, exact, solve, sqrt_above, sqrt_below, times
 
 import portopt as po
@@ -14,7 +14,10 @@ import portopt as po
 
 @dataclass(frozen=True)
 class Gap:
-    """value bounds the distance; scale is the largest term of f there, size the largest weights of that size give."""
+    """value bounds the distance; scale is the largest term of f or of the multipliers there.
+
+    size is the largest f can be at weights of that size, for the violation the tolerance allows.
+    """
 
     value: Fraction
     scale: Fraction
@@ -63,6 +66,17 @@ def dual_of(problem: Problem, result: po.Result) -> Dual:
         cash = clipped(bounds[-1], rows.lower[-1], rows.upper[-1], ZERO)
         budget = -target * Fraction(problem.market.risk_free) - cash
     return Dual(budget, target, leverage, bounds)
+
+
+def dual_scale(problem: Problem, result: po.Result) -> Fraction:
+    """The largest term the multipliers put in the bound, whose rounding it carries even where f is 0."""
+    rows, dual = rows_of(problem), dual_of(problem, result)
+    terms = [dual.budget, *(a * b for a, b in zip(dual.bounds, exact(result.weights), strict=True))]
+    if rows.target is not None:
+        terms.append(dual.target * rows.target[1])
+    if rows.leverage is not None:
+        terms.append(dual.leverage * rows.leverage)
+    return largest(terms)
 
 
 def interval_minimum(slope: Fraction, kink: Fraction, lower: Fraction | None, upper: Fraction | None) -> Fraction:
@@ -183,24 +197,36 @@ def ratio_gap(problem: Problem, result: po.Result) -> Gap:
 
 def optimality_gap(problem: Problem, result: po.Result) -> Gap:
     """A bound on f(w) - f(x) over every feasible x; every objective but RISK_PARITY is convex enough for one."""
+    measure = quadratic_gap
     if problem.objective in RATIOS:
-        return ratio_gap(problem, result)
+        measure = ratio_gap
     if problem.objective == po.Objective.MAX_RETURN:
-        return max_return_gap(problem, result)
-    return quadratic_gap(problem, result)
+        measure = max_return_gap
+    gap = measure(problem, result)
+    return replace(gap, scale=max(gap.scale, dual_scale(problem, result)))
 
 
-def minimum_variance(problem: Problem) -> tuple[Fraction, Fraction] | None:
-    """(low, high) around the smallest variance over the problem's linear rows, or None when it is not solved."""
+@dataclass(frozen=True)
+class SmallestVariance:
+    """low <= the smallest variance <= high, and the scale of the rounding of w'Sigma w there."""
+
+    low: Fraction
+    high: Fraction
+    rounding_scale: Fraction
+
+
+def minimum_variance(problem: Problem) -> SmallestVariance | None:
+    """The smallest variance over the problem's linear rows, or None when it is not solved."""
     names = ("bounds", "leverage", "target_return")
     settings = {name: value for name, value in problem.settings.items() if name in names}
     relaxed = Problem(po.Objective.MIN_VARIANCE, problem.market, settings)
     result = relaxed.solve()
     if result.status != po.SolveStatus.OPTIMAL:
         return None
-    risky = exact(result.weights)[: len(problem.market.cov)]
-    variance = dot(risky, times(covariance_of(problem), risky))
-    return variance - quadratic_gap(relaxed, result).value, variance
+    cov, risky = covariance_of(problem), exact(result.weights)[: len(problem.market.cov)]
+    variance = dot(risky, times(cov, risky))
+    low = variance - quadratic_gap(relaxed, result).value
+    return SmallestVariance(low=low, high=variance, rounding_scale=variance_scale(cov, risky))
 
 
 def check_complementarity(rows: Rows, weights: Vector, multipliers: Vector) -> None:
