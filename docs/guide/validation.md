@@ -290,7 +290,7 @@ decisions, each pinned by a test in `tests/unit/problems/max_return_test.cpp` or
 
 ## Numerical decisions of the QP solver
 
-Five decisions were taken while validating the Goldfarb-Idnani implementation (`src/qp/`). Each is pinned by a test;
+Six decisions were taken while validating the Goldfarb-Idnani implementation (`src/qp/`). Each is pinned by a test;
 the counts of problems that failed before each decision were measured on the earlier instances.
 
 - **Feasibility at the final x.** When no row is violated, the refinement step below moves `x` onto the active rows
@@ -322,6 +322,19 @@ the counts of problems that failed before each decision were measured on the ear
   `N'x - b`. One step of iterative refinement over the active set (`refine_toward_active` in
   `src/qp/active_set.hpp`) corrects `x` and the multipliers with the factorization already in hand, so the equality
   constraints and the active bounds hold to the tolerances above without a second solve.
+
+- **Candidates that hold on an ill-conditioned face.** At a vertex with more tight rows than unknowns, a candidate that
+  depends on the active rows is violated by rounding alone, and a dual step on it ends as `INFEASIBLE`. A solve that
+  fails is therefore run again passing over such candidates: those whose slack on the face of the active rows is within
+  the rounding `4 eps sum |r_k| scale_k` of the combination `r` that gives them. Three rules keep that second run from
+  returning a point that breaks a row. A candidate also counts as dependent when `||d2||` is within the rounding of
+  that combination: near equal means `|r|` is 1e7, the rounding is above `1e-12 ||d||`, and a row added on it took
+  `|r|` to 1e17 and the weights to -9.3. At the end `x` goes to the least-squares point of the active and the passed-over
+  rows together, each divided by its tolerance, because the active rows alone fix `x` only to `|r| eps`. And the
+  equalities and the passed-over rows are checked at that point; if one is broken the first failure stands. The first
+  run is unchanged, so every solve that it finishes keeps its bits. Pinned by `MinVariance.TargetReturnAtTheLargestAttainable`,
+  `MinVariance.LargestTargetReturnWithNearlyEqualMeansHoldsTheBounds` and
+  `MinVariance.TargetReturnOfTwoEqualMeansBesideANearlyEqualOne`.
 
 `tests/unit/qp/goldfarb_idnani_test.cpp` solves 50 random budget-and-box problems (2 to 30 variables) and requires
 the KKT conditions at 1e-10, at least 50 active bounds in total so the bounds are exercised, a redundant consistent
@@ -1646,17 +1659,23 @@ above it and `MAX_RETURN` returns `INFEASIBLE`.
 |---|---|---|---|
 | Random, the nine objectives (`test_random_problems`) | 5098 | 1.5e-15 | 0.53 (`MAX_RETURN`) |
 | Degenerate: one asset, mixed infinite bounds, all cash, a fixed weight, a leverage of 1, equal means, the cap around the minimum | 1712 | 7.7e-13 | 0.28 |
-| `MIN_VARIANCE` at the largest attainable return (`test_vertex_targets`) | 400 | 5.2e-7 | 0.13 |
+| `MIN_VARIANCE` at the largest attainable return (`test_vertex_targets`) | 400 | 2.5e-14 | 0.13 |
 
 **The verifier is tested too.** `test_certify.py` gives it altered results (moved weights, a multiplier of the wrong
 sign, a wrong status), and it refuses each. Without the solver's rule for a candidate that depends on the active rows
 and is violated only by rounding, 33 of the 400 vertices are `INFEASIBLE`, and all of them are refused.
 
-**A known defect.** At those vertices, when two means differ by about `1e-5` relative or less, an `OPTIMAL` result can
-break a bound by more than the tolerance: 27 of the 400, by up to `5.2e-7`. For example, `mu = [0.0700000001, 0.07,
-0.14]`, `Sigma = diag(0.04, 0.09, 0.16)`, bounds `(0, 0.45)` and the target `0.10150000004500002` give the weight
-`0.450000215`. `test_vertex_targets_with_nearly_equal_means_hold_their_bounds` is marked as an expected failure and
-fails once the defect is gone.
+**What the battery found.** The first version of that rule returned `OPTIMAL` with a bound broken by up to `5.2e-7` in 27
+of the 400 vertices, all with two means within about `1e-5` relative, and with weights such as `-9.3` and `10.3` for the
+bounds `(0, 1)` where several means were close ([the rule as it is now](#numerical-decisions-of-the-qp-solver)). Two
+tests keep the family: `test_vertex_targets_with_clustered_means` (up to three means moved to within 1e-5 to 1e-14
+relative of another, or onto it) and `test_targets_above_the_largest_return_with_clustered_means` (the target 1e-9 above
+the largest return, which that version could also answer with `OPTIMAL`).
+
+**A known limitation.** With clustered means and the target at the largest or the smallest attainable return, a feasible
+problem can still be `INFEASIBLE`: 155 of 7974 such problems of `MIN_VARIANCE` and `TRACKING_ERROR` (2%; 1342 without the
+rule), in a separate run that also drew the leverage limit. `RISK_PARITY` on that family can also end as
+`NOT_CONVERGED`, or as `OPTIMAL` with a KKT residual above the limit of this section (628 and 511 of 4026).
 
 ## Sources of RISK_PARITY and of the earlier numerical decisions
 

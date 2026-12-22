@@ -296,6 +296,45 @@ TEST(MinVariance, TargetReturnAtTheLargestAttainable)
     solve_checked(spec, data);
 }
 
+// The same vertex with two means 1e-10 apart: the budget, the target and one bound fix the other two weights
+// only to 1e-7, and the bound of the first weight, which depends on those rows, is what fixes them to
+// rounding.
+TEST(MinVariance, LargestTargetReturnWithNearlyEqualMeansHoldsTheBounds)
+{
+    std::vector<double> mu = {0.0700000001, 0.07, 0.14};
+    std::vector<double> covariance = {0.04, 0.0, 0.0, 0.0, 0.09, 0.0, 0.0, 0.0, 0.16};
+    Data data = Data::create(3, mu, covariance).value();
+    Spec spec;
+    spec.lower = 0.0;
+    spec.upper = 0.45;
+    spec.target_return = 0.10150000004500002;
+    Result result = po::solve(spec, data).value();
+    ASSERT_EQ(result.status, SolveStatus::Optimal);
+    expect_weights_near(result.weights, {0.45, 0.1, 0.45}, 1e-12);
+    solve_checked(spec, data);
+}
+
+// The budget and the target fix the second weight at zero, so its bound depends on both rows, but only to the
+// rounding of a combination of size 1e7: far above 1e-12, which alone would take the bound as independent.
+TEST(MinVariance, TargetReturnOfTwoEqualMeansBesideANearlyEqualOne)
+{
+    std::vector<double> mu = {0.07470905035604981, 0.07470897564707417, 0.07470905035604981};
+    std::vector<double> covariance = {0.02452595021084525,   -0.01621656181553042,  0.0029872610108836054,
+                                      -0.01621656181553042,  0.021292287472405996,  -0.004497563497117163,
+                                      0.0029872610108836054, -0.004497563497117163, 0.005454489589476018};
+    Data data = Data::create(3, mu, covariance).value();
+    Spec spec;
+    spec.lower = 0.0;
+    spec.upper = 1.0;
+    spec.target_return = 0.07470905035604981;
+    Result result = po::solve(spec, data).value();
+    ASSERT_EQ(result.status, SolveStatus::Optimal);
+    double first = (covariance[8] - covariance[2]) / (covariance[0] + covariance[8] - 2.0 * covariance[2]);
+    expect_weights_near(result.weights, {first, 0.0, 1.0 - first}, 1e-10);
+    EXPECT_NEAR(result.weights[1], 0.0, 1e-12);
+    EXPECT_NEAR(result.weights[0] + result.weights[1] + result.weights[2], 1.0, 1e-12);
+}
+
 TEST(MinVariance, FixedAsset)
 {
     constexpr std::size_t n = 6;

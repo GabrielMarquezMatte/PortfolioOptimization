@@ -191,24 +191,30 @@ inline void back_substitute(ActiveSet& set)
     solve_triangle(set, std::span<double>(set.dual_direction).first(q));
 }
 
-// One step of iterative refinement for the active residuals r = b+ - N' x. Since N' J1 = R' and
-// G J1 = N R^{-1}, x += J1 R^{-T} r restores N' x = b+ and u += R^{-1} R^{-T} r keeps G x + g = N u.
-inline void refine_toward_active(ActiveSet& set, std::span<double> residual, std::span<double> x)
+// x += J1 y. Since G J1 = N R^{-1}, u += R^{-1} y keeps G x + g = N u.
+inline void move_along_active(ActiveSet& set, std::span<double> y, std::span<double> x)
 {
-    solve_triangle_transposed(set, residual);
-    for (std::size_t k = 0; k < residual.size(); ++k)
+    for (std::size_t k = 0; k < y.size(); ++k)
     {
         std::span<const double> column = basis_column(set, k);
         for (std::size_t i = 0; i < x.size(); ++i)
         {
-            x[i] += residual[k] * column[i];
+            x[i] += y[k] * column[i];
         }
     }
-    solve_triangle(set, residual);
-    for (std::size_t k = 0; k < residual.size(); ++k)
+    solve_triangle(set, y);
+    for (std::size_t k = 0; k < y.size(); ++k)
     {
-        set.active[k].multiplier += residual[k];
+        set.active[k].multiplier += y[k];
     }
+}
+
+// One step of iterative refinement for the active residuals r = b+ - N' x. Since N' J1 = R', the move
+// y = R^{-T} r restores N' x = b+.
+inline void refine_toward_active(ActiveSet& set, std::span<double> residual, std::span<double> x)
+{
+    solve_triangle_transposed(set, residual);
+    move_along_active(set, residual, x);
 }
 
 inline constexpr std::size_t axpy_columns = 4;

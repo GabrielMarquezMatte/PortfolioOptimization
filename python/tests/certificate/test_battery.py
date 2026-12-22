@@ -168,63 +168,82 @@ def test_random_problems(cond: float) -> None:
     assert leveraged >= 20
 
 
-def largest_return(mu: list[float], upper: float) -> float:
-    """The largest attainable return with 0 <= w <= upper, in doubles: the assets filled from the best down."""
-    total, rest = 0.0, 1.0
-    for mean in sorted(mu, reverse=True):
-        weight = min(upper, rest)
-        total += weight * mean
-        rest -= weight
+def largest_return(mu: list[float], lower: list[float], upper: list[float]) -> float:
+    """The largest return of a budget of one, in doubles: the assets filled from the best down."""
+    total, left = sum(bound * mean for bound, mean in zip(lower, mu, strict=True)), 1.0 - sum(lower)
+    for i in sorted(range(len(mu)), key=lambda i: -mu[i]):
+        weight = min(upper[i] - lower[i], left)
+        total += weight * mu[i]
+        left -= weight
     return total
 
 
-def vertex_problems() -> Iterator[tuple[Problem, float, bool]]:
+def test_vertex_targets() -> None:
     """MIN_VARIANCE at the largest attainable return; in every other one two means are nearly equal."""
-    random = Random(3)
+    random, failed = Random(3), []
     for k in range(400):
         n, cond = random.randint(3, 8), random.choice((1e1, 1e2, 1e4))
         market = draw_market(random, n, cond)
         mu = list(market.mu or [])
-        close = k % 2 == 1
-        if close:
+        if k % 2 == 1:
             i, j = random.sample(range(n), 2)
             mu[i] = mu[j] * (1.0 + random.choice((1e-5, 1e-6, 1e-7, 1e-8, 1e-9)))
         upper = random.choice((0.35, 0.4, 0.6, 1.0))
-        settings = {"bounds": (0.0, upper), "target_return": largest_return(mu, upper)}
-        yield Problem(po.Objective.MIN_VARIANCE, replace(market, mu=mu), settings), cond, close
-
-
-def is_violation(failure: str) -> bool:
-    return failure.startswith("violation")
-
-
-def test_vertex_targets() -> None:
-    failed = []
-    for problem, cond, close in vertex_problems():
+        settings = {"bounds": (0.0, upper), "target_return": largest_return(mu, [0.0] * n, [upper] * n)}
+        problem = Problem(po.Objective.MIN_VARIANCE, replace(market, mu=mu), settings)
         result = problem.solve()
         failures = certify(problem, result, limit(cond))
-        if close:
-            # The next test holds these.
-            failures = [failure for failure in failures if not is_violation(failure)]
         if failures or result.status != OPTIMAL:
             failed.append((failures, result.status, problem))
     assert not failed, f"{len(failed)} of 400, the first: {failed[0]}"
 
 
-@pytest.mark.xfail(
-    strict=True, reason="an OPTIMAL vertex breaks a bound by up to 5e-7; see docs/guide/validation.md"
-)
-def test_vertex_targets_with_nearly_equal_means_hold_their_bounds() -> None:
-    problems = [(problem, cond) for problem, cond, close in vertex_problems() if close]
-    failures = [failure for problem, cond in problems for failure in certify(problem, problem.solve(), limit(cond))]
-    assert not [failure for failure in failures if is_violation(failure)]
+def clustered_means(random: Random, mu: list[float]) -> list[float]:
+    """Up to three of the means moved to within a relative 1e-5 to 1e-14 of another one, or onto it."""
+    mu = list(mu)
+    for _ in range(random.randint(1, 3)):
+        i, j = random.sample(range(len(mu)), 2)
+        mu[i] = mu[j] * (1.0 + random.choice((-1, 1)) * random.choice((0.0, 1e-5, 1e-7, 1e-9, 1e-10, 1e-12, 1e-14)))
+    return mu
+
+
+def clustered_vertices(objective: po.Objective, excess: float) -> Iterator[tuple[Problem, float]]:
+    """The largest attainable return plus excess as the target, with clustered means and different bounds."""
+    random = Random(5)
+    for _ in range(400):
+        n, cond = random.randint(3, 8), random.choice((1e1, 1e2, 1e4, 1e6))
+        market = draw_market(random, n, cond)
+        mu = clustered_means(random, list(market.mu or []))
+        lower = [random.choice((0.0, 0.05, -0.1)) for _ in range(n)]
+        upper = [random.choice((0.4, 0.45, 0.6, 1.0)) for _ in range(n)]
+        settings = {"bounds": (lower, upper), "target_return": largest_return(mu, lower, upper) + excess}
+        yield Problem(objective, replace(market, mu=mu), settings), cond
+
+
+@pytest.mark.parametrize("objective", [po.Objective.MIN_VARIANCE, po.Objective.TRACKING_ERROR])
+def test_vertex_targets_with_clustered_means(objective: po.Objective) -> None:
+    """No OPTIMAL breaks a constraint. A few are INFEASIBLE, a known limitation (docs/guide/validation.md)."""
+    broken, optimal = [], 0
+    for problem, cond in clustered_vertices(objective, 0.0):
+        result = problem.solve()
+        if result.status != OPTIMAL:
+            continue
+        optimal += 1
+        broken += [failure for failure in certify(problem, result, limit(cond)) if failure.startswith("violation")]
+    assert not broken, f"{len(broken)} of {optimal}, the first: {broken[0]}"
+    assert optimal >= 380
+
+
+@pytest.mark.parametrize("objective", [po.Objective.MIN_VARIANCE, po.Objective.TRACKING_ERROR])
+def test_targets_above_the_largest_return_with_clustered_means(objective: po.Objective) -> None:
+    for problem, _ in clustered_vertices(objective, 1e-9):
+        assert problem.solve().status == po.SolveStatus.INFEASIBLE, problem
 
 
 def test_largest_attainable_target() -> None:
     settings = {"bounds": (0.0, 0.4), "target_return": 0.13588319950854799}
     problem = Problem(po.Objective.MIN_VARIANCE, LARGEST_TARGET, settings)
-    # The weights break a bound by 2.8e-11, the defect of test_vertex_targets_with_nearly_equal_means_hold_their_bounds.
-    result = problem.solve()
+    result = checked(problem, 1e4)
     assert result.status == OPTIMAL
     # The status it had before the fix. The target is above the exact maximum, by less than a rounding.
     refused = certify(problem, replace(result, status=po.SolveStatus.INFEASIBLE), limit(1e4))

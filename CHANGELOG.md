@@ -42,9 +42,9 @@ From 1.0 the C ABI only grows ([docs/guide/versioning.md](docs/guide/versioning.
 
 ### Fixed
 
-- The QP no longer reports `INFEASIBLE` at a degenerate vertex whose candidate row depends on an ill-conditioned
+- The QP reports `INFEASIBLE` less often at a degenerate vertex whose candidate row depends on an ill-conditioned
   active set, as at the end of an efficient-frontier sweep (`MIN_VARIANCE` with the target return at the largest the
-  bounds allow).
+  bounds allow), and the points it returns there hold every constraint within the tolerance.
 - `MAX_RETURN` no longer ends `NOT_CONVERGED` when the volatility cap equals the volatility of a stretch of the path
   where the weights are constant (a vertex or a face of equal means).
 - Python: `Result`, `BayesStein` and `BlackLittermanPosterior` compare and hash by identity, as `Views` does; their
@@ -52,8 +52,8 @@ From 1.0 the C ABI only grows ([docs/guide/versioning.md](docs/guide/versioning.
 
 ### Known limitations
 
-- A target return at the largest attainable one, with two means that differ by about 1e-5 relative or less, can end as
-  `OPTIMAL` with a bound broken by up to 5.2e-7 ([validation.md](docs/guide/validation.md#exact-certification)).
+- A target return at the largest or the smallest attainable one, with several nearly equal means, can still be
+  `INFEASIBLE` (2% of the problems drawn; [validation.md](docs/guide/validation.md#exact-certification)).
 - `MAX_RETURN` with a cap within about 1e-9 relative above the smallest volatility can be `INFEASIBLE` at
   `cond(Sigma) = 1e8`, by the rounding of `w' Sigma w`.
 
