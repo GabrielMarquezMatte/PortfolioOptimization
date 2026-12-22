@@ -7,6 +7,7 @@
 #include <iterator>
 #include <limits>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <stdexcept>
 #include <utility>
@@ -694,39 +695,43 @@ void refine_tight(const Constraints& constraints, State& state)
     move_along_active(state.set, y, state.x);
 }
 
+bool holds(const Constraints& constraints, const State& state, std::size_t index, double x_scale)
+{
+    double value = slack(constraints, state, index);
+    double limit = tolerance(constraints, index, x_scale);
+    return value >= -limit && (index >= constraints.equality_count || value <= limit);
+}
+
+// The rows the scan does not read: the equalities, the active rows and the passed-over candidates. A dependent
+// equality is accepted within the tolerance of the x of that moment, which can be far larger than the final one; the
+// active rows leave their right-hand sides in refine_tight; and passing over trusts dual_direction, whose error the
+// allowance of face_rounding would hide. A generated candidate has no lasting index in passed_over
+// (discard_inactive_generated numbers the rows again): the scan generates it again if it is violated.
+bool holds_unscanned_rows(const Constraints& constraints, const State& state)
+{
+    double x_scale = max_abs(state.x);
+    auto holds_at_x = [&](std::size_t index) { return holds(constraints, state, index, x_scale); };
+    return std::ranges::all_of(std::views::iota(std::size_t{0}, constraints.equality_count), holds_at_x) &&
+           std::ranges::all_of(state.set.active, holds_at_x, &ActiveConstraint::index) &&
+           std::ranges::all_of(state.passed_over, [&](std::size_t index)
+                               { return is_generated(constraints, index) || holds_at_x(index); });
+}
+
 // The refinement moves x onto the active rows by their residuals, which carry the rounding of every step from
 // the unconstrained start: far from it, the move can leave an inactive row violated. Every row, and the family, is
 // checked again at the final x, and a violated one is added like any other candidate.
 std::optional<ActiveConstraint> violated_after_refinement(Constraints& constraints, State& state)
 {
     refine_active(constraints, state);
-    if (!state.passed_over.empty())
+    std::optional<ActiveConstraint> violated = most_violated_inequality(constraints, state);
+    if (state.passed_over.empty() || (!violated && holds_unscanned_rows(constraints, state)))
     {
-        refine_tight(constraints, state);
+        return violated;
     }
+    // Only where a row needs it: another move by the rounding of the rows can cost MAX_RETURN the crossing of its
+    // path.
+    refine_tight(constraints, state);
     return most_violated_inequality(constraints, state);
-}
-
-// The scan skips the passed-over candidates, and never reads the equalities: both are checked here at the point to
-// be returned. Passing over trusts dual_direction. While it is accurate, the allowance of face_rounding is a move of
-// each active row within its rounding, and refine_tight finds the point; were it wrong, the allowance could cover any
-// violation, and this check is what refuses the point.
-bool holds_unscanned_rows(const Constraints& constraints, const State& state)
-{
-    double x_scale = max_abs(state.x);
-    for (std::size_t index = 0; index < constraints.equality_count; ++index)
-    {
-        if (!(std::fabs(slack(constraints, state, index)) <= tolerance(constraints, index, x_scale)))
-        {
-            return false;
-        }
-    }
-    return std::ranges::all_of(state.passed_over,
-                               [&](std::size_t index)
-                               {
-                                   return is_generated(constraints, index) || index < constraints.equality_count ||
-                                          slack(constraints, state, index) >= -tolerance(constraints, index, x_scale);
-                               });
 }
 
 struct GeneratedEntry
@@ -817,7 +822,8 @@ Solution run_dual_method(const Problem& problem, std::span<const double> factor,
         {
             candidate = violated_after_refinement(constraints, state);
         }
-        if (!candidate && !state.passed_over.empty() && !holds_unscanned_rows(constraints, state))
+        if (!candidate && dependent == DependentCandidates::PassOverHeldOnFace &&
+            !holds_unscanned_rows(constraints, state))
         {
             return failed_solution(problem, Progress::Infeasible, state.iterations);
         }
