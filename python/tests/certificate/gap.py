@@ -177,7 +177,7 @@ def ratio_gap(problem: Problem, result: po.Result) -> Gap:
     rows, cov, v = rows_of(problem), covariance_of(problem), numerator_of(problem)
     weights = exact(result.weights)[: rows.risky]
     product, reward = times(cov, weights), dot(v, weights)
-    variance = dot(weights, product)
+    variance = positive_variance(weights, product)
     volatility = sqrt_below(variance)
     scale = abs(reward) / volatility
     if reward <= 0:
@@ -229,6 +229,14 @@ def minimum_variance(problem: Problem) -> SmallestVariance | None:
     return SmallestVariance(low=low, high=variance, rounding_scale=variance_scale(cov, risky))
 
 
+def positive_variance(weights: Vector, product: Vector) -> Fraction:
+    """w'Sw for the product S w; ValueError where a ratio or a risk contribution is not defined."""
+    variance = dot(weights, product)
+    if variance <= 0:
+        raise ValueError("the variance at the weights is not positive")
+    return variance
+
+
 def check_complementarity(rows: Rows, weights: Vector, multipliers: Vector) -> None:
     """A multiplier > 0 belongs to an active lower bound, one < 0 to an active upper bound."""
     for i, (weight, multiplier) in enumerate(zip(weights, multipliers, strict=True)):
@@ -242,7 +250,7 @@ def check_complementarity(rows: Rows, weights: Vector, multipliers: Vector) -> N
 def risk_parity_gradient(cov: Matrix, weights: Vector, budget: Vector) -> Vector:
     """2 J'(c - b), with J = (diag(p) + diag(w) S - 2 c p') / v, p = S w and v = w'p."""
     p = times(cov, weights)
-    variance = dot(weights, p)
+    variance = positive_variance(weights, p)
     contributions = [w * value / variance for w, value in zip(weights, p, strict=True)]
     error = [c - b for c, b in zip(contributions, budget, strict=True)]
     through = times(cov, [w * e for w, e in zip(weights, error, strict=True)])

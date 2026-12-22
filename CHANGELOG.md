@@ -54,6 +54,8 @@ From 1.0 the C ABI only grows ([docs/guide/versioning.md](docs/guide/versioning.
 
 - A target return at the largest or the smallest attainable one, with several nearly equal means, can still be
   `INFEASIBLE` (2% of the problems drawn; [validation.md](docs/guide/validation.md#exact-certification)).
+- `TRACKING_ERROR` with nearly collinear returns can be `OPTIMAL` and miss the target return (by 1e-7 where the returns
+  differ by 4e-8).
 - `MAX_RETURN` with a cap within about 1e-9 relative above the smallest volatility can be `INFEASIBLE` at
   `cond(Sigma) = 1e8`, by the rounding of `w' Sigma w`.
 

@@ -12,7 +12,7 @@ from random import Random
 from typing import Any
 
 import pytest
-from certify import certify
+from certify import Feasibility, certify, feasibility_of
 from exact_problem import RATIOS, Market, Problem
 from gap import minimum_variance
 from rationals import EPSILON, sqrt_above
@@ -149,7 +149,7 @@ def without_leverage(settings: dict[str, Any]) -> dict[str, Any]:
 def test_random_problems(cond: float) -> None:
     random = Random(int(cond))
     statuses: Counter[tuple[po.Objective, po.SolveStatus]] = Counter()
-    leveraged = 0
+    leveraged, borderline = 0, 0
     for _ in range(200):
         market = draw_market(random, random.randint(2, 8), cond)
         if random.random() < 0.5:
@@ -162,10 +162,14 @@ def test_random_problems(cond: float) -> None:
             result = checked(problem_of(objective, market, taken), cond)
             statuses[objective, result.status] += 1
             leveraged += result.leverage_multiplier < 0
+            if result.status == po.SolveStatus.INFEASIBLE:
+                borderline += feasibility_of(problem_of(objective, market, taken)) == Feasibility.BORDERLINE
     # The battery reaches what it is meant to reach.
     assert all(statuses[objective, OPTIMAL] >= 100 for objective in po.Objective), statuses
     assert sum(count for (_, status), count in statuses.items() if status == po.SolveStatus.INFEASIBLE) >= 10
     assert leveraged >= 20
+    # INFEASIBLE in the middle zone, where it is accepted without proof.
+    assert borderline == 0
 
 
 def largest_return(mu: list[float], lower: list[float], upper: list[float]) -> float:
@@ -222,15 +226,15 @@ def clustered_vertices(objective: po.Objective, excess: float) -> Iterator[tuple
 
 @pytest.mark.parametrize("objective", [po.Objective.MIN_VARIANCE, po.Objective.TRACKING_ERROR])
 def test_vertex_targets_with_clustered_means(objective: po.Objective) -> None:
-    """No OPTIMAL breaks a constraint. A few are INFEASIBLE, a known limitation (docs/guide/validation.md)."""
-    broken, optimal = [], 0
+    """Every OPTIMAL is certified. A few are INFEASIBLE, a known limitation (docs/guide/validation.md)."""
+    refused, optimal = [], 0
     for problem, cond in clustered_vertices(objective, 0.0):
         result = problem.solve()
         if result.status != OPTIMAL:
             continue
         optimal += 1
-        broken += [failure for failure in certify(problem, result, limit(cond)) if failure.startswith("violation")]
-    assert not broken, f"{len(broken)} of {optimal}, the first: {broken[0]}"
+        refused += certify(problem, result, limit(cond))
+    assert not refused, f"{len(refused)} of {optimal}, the first: {refused[0]}"
     assert optimal >= 380
 
 

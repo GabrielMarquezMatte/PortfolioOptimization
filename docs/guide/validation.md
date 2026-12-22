@@ -323,18 +323,21 @@ the counts of problems that failed before each decision were measured on the ear
   `src/qp/active_set.hpp`) corrects `x` and the multipliers with the factorization already in hand, so the equality
   constraints and the active bounds hold to the tolerances above without a second solve.
 
-- **Candidates that hold on an ill-conditioned face.** At a vertex with more tight rows than unknowns, a candidate that
-  depends on the active rows is violated by rounding alone, and a dual step on it ends as `INFEASIBLE`. A solve that
-  fails is therefore run again passing over such candidates: those whose slack on the face of the active rows is within
-  the rounding `4 eps sum |r_k| scale_k` of the combination `r` that gives them. Three rules keep that second run from
-  returning a point that breaks a row. A candidate also counts as dependent when `||d2||` is within the rounding of
-  that combination: near equal means `|r|` is 1e7, the rounding is above `1e-12 ||d||`, and a row added on it took
-  `|r|` to 1e17 and the weights to -9.3. At the end `x` goes to the least-squares point of the active and the passed-over
-  rows together, each divided by its tolerance, because the active rows alone fix `x` only to `|r| eps`. And the
-  equalities and the passed-over rows are checked at that point; if one is broken the first failure stands. The first
-  run is unchanged, so every solve that it finishes keeps its bits. Pinned by `MinVariance.TargetReturnAtTheLargestAttainable`,
-  `MinVariance.LargestTargetReturnWithNearlyEqualMeansHoldsTheBounds` and
-  `MinVariance.TargetReturnOfTwoEqualMeansBesideANearlyEqualOne`.
+- **Candidates that hold on an ill-conditioned face.** At a vertex with more tight rows than unknowns, a candidate
+  that depends on the active rows is violated by rounding alone, and a dual step on it ends as `INFEASIBLE`. A solve
+  that fails is therefore run again passing over such candidates: those whose slack on the face of the active rows is
+  within the rounding `4 eps sum |r_k| scale_k` of the combination `r` that gives them. Three rules keep that second
+  run from returning a point that breaks a row. A candidate also counts as dependent when `||d2||` is within the
+  rounding of that combination: near equal means `|r|` is 1e7, the rounding is above `1e-12 ||d||`, and a row added on
+  it took `|r|` to 1e17 and the weights to -9.3. At the end `x` goes to the least-squares point of the active and the
+  passed-over rows together, each divided by its tolerance, because the active rows alone fix `x` only to `|r| eps`;
+  it stays where it is if every row already holds. And the rows that the scan does not read (the equalities, the
+  active and the passed-over rows) are checked at that point; if one is broken the first failure stands. The first run
+  is unchanged, so every solve that it finishes keeps its bits. Pinned by
+  `MinVariance.TargetReturnAtTheLargestAttainable`,
+  `MinVariance.LargestTargetReturnWithNearlyEqualMeansHoldsTheBounds`,
+  `MinVariance.TargetReturnOfTwoEqualMeansBesideANearlyEqualOne`, `MaxReturn.CapBesideAVertexOfTwoNearlyEqualMeans`
+  and the two `GoldfarbIdnani.SecondRunChecks*`.
 
 `tests/unit/qp/goldfarb_idnani_test.cpp` solves 50 random budget-and-box problems (2 to 30 variables) and requires
 the KKT conditions at 1e-10, at least 50 active bounds in total so the bounds are exercised, a redundant consistent
@@ -1634,8 +1637,9 @@ with `scale` the largest term of `f` at the weights or of the multipliers in the
 carries even where `f` is 0 (an optimum that is all cash), and `size` the largest value the terms of `f` can have at
 weights of that size, for the violation the tolerance allows. Where the multipliers are large the distance is held to
 their size and not to that of `f`: at a target return equal to the largest attainable one with two means nearly equal
-they reach `1e9`. `RISK_PARITY` is not convex, so its KKT residual is measured instead and nothing is said about the
-distance to the global minimum.
+they reach `1e9`. The bound is valid for any multipliers, but this limit grows with those of the result, so at such
+vertices the certificate says little about the distance; it still holds every constraint. `RISK_PARITY` is not convex,
+so its KKT residual is measured instead and nothing is said about the distance to the global minimum.
 
 **The three zones of `INFEASIBLE`.** An exact yes or no would be the wrong question: the largest attainable return,
 computed in doubles, is above the exact one by a rounding about half of the time. A phase-one simplex gives the
@@ -1672,10 +1676,17 @@ tests keep the family: `test_vertex_targets_with_clustered_means` (up to three m
 relative of another, or onto it) and `test_targets_above_the_largest_return_with_clustered_means` (the target 1e-9 above
 the largest return, which that version could also answer with `OPTIMAL`).
 
-**A known limitation.** With clustered means and the target at the largest or the smallest attainable return, a feasible
-problem can still be `INFEASIBLE`: 155 of 7974 such problems of `MIN_VARIANCE` and `TRACKING_ERROR` (2%; 1342 without the
-rule), in a separate run that also drew the leverage limit. `RISK_PARITY` on that family can also end as
-`NOT_CONVERGED`, or as `OPTIMAL` with a KKT residual above the limit of this section (628 and 511 of 4026).
+**Known limitations.** Each was measured on problems drawn to provoke it, in runs apart from the battery.
+
+- With clustered means and the target at the largest or the smallest attainable return, a feasible problem can still be
+  `INFEASIBLE`: 150 of 7974 such problems of `MIN_VARIANCE` and `TRACKING_ERROR` (2%; 1342 without the rule), and 67 of
+  4026 of `RISK_PARITY`, which can also end there as `NOT_CONVERGED` (647) or as `OPTIMAL` with a KKT residual above the
+  limit of this section (492).
+- `MAX_RETURN` with clustered means can end as `NOT_CONVERGED`: 135 of 10000.
+- `TRACKING_ERROR` with nearly collinear returns can be `OPTIMAL` and miss the target return. The start is far away, and
+  an equality that depends on the active rows is accepted there within the tolerance of that far point and not read
+  again. With two assets of mean 0.07, returns that differ by 4e-8 and the target 0.0700001, which no portfolio has, the
+  result is `OPTIMAL` at a return of 0.07. The battery does not draw collinear returns.
 
 ## Sources of RISK_PARITY and of the earlier numerical decisions
 

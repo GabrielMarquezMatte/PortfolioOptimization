@@ -121,9 +121,12 @@ def optimal_failures(problem: Problem, result: po.Result, relative: Fraction) ->
 
 
 def infeasible_failures(problem: Problem, result: po.Result, relative: Fraction) -> list[str]:
-    if feasibility_of(problem) != Feasibility.FEASIBLE:
-        return []
-    return ["status: INFEASIBLE, and the constraints hold up to the rounding of the data"]
+    if feasibility_of(problem) == Feasibility.FEASIBLE:
+        return ["status: INFEASIBLE, and the constraints hold up to the rounding of the data"]
+    linear = zone(smallest_violation(rows_of(problem)))
+    if linear == Feasibility.FEASIBLE and volatility_of(problem) is not None and minimum_variance(problem) is None:
+        return ["status: INFEASIBLE, and MIN_VARIANCE finds no point either, where the linear constraints hold"]
+    return []
 
 
 def unbounded_failures(problem: Problem, result: po.Result, relative: Fraction) -> list[str]:

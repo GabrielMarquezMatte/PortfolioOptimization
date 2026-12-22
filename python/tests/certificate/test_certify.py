@@ -181,6 +181,23 @@ def test_nan_weights_are_a_failure() -> None:
     assert certify(BOXED, result, LIMIT) == ["violation: the weights are not finite"]
 
 
+@pytest.mark.parametrize("objective", po.Objective)
+def test_zero_weights_are_a_failure(objective: po.Objective) -> None:
+    settings: dict[str, Any] = {"bounds": (0.0, 1.0)}
+    if objective == po.Objective.MAX_RETURN:
+        settings["max_volatility"] = 0.3
+    problem = Problem(objective, THREE, settings)
+    result = problem.solve()
+    assert certify(problem, replace(result, weights=np.zeros(len(result.weights))), LIMIT)
+
+
+def test_an_infeasible_auxiliary_solve_does_not_excuse_another(monkeypatch: pytest.MonkeyPatch) -> None:
+    problem = Problem(po.Objective.MAX_RETURN, THREE, {"bounds": (0.0, 1.0), "max_volatility": 0.25})
+    refused = replace(problem.solve(), status=po.SolveStatus.INFEASIBLE)
+    monkeypatch.setattr(Problem, "solve", lambda _: refused)
+    assert [failure for failure in certify(problem, refused, LIMIT) if failure.startswith("status")]
+
+
 def test_a_tampered_risk_parity_is_refused() -> None:
     problem = risk_parity()
     result = problem.solve()
