@@ -4,11 +4,11 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
-#include <cstring>
 #include <new>
 #include <optional>
 #include <span>
@@ -52,6 +52,18 @@ void* operator new(std::size_t size)
 void* operator new[](std::size_t size)
 {
     return operator new(size);
+}
+
+// The nothrow forms take no part in the countdown. They are here because the library's own would pair another
+// allocator with the operator delete below, which AddressSanitizer rejects.
+void* operator new(std::size_t size, const std::nothrow_t&) noexcept
+{
+    return std::malloc(size == 0 ? 1 : size);
+}
+
+void* operator new[](std::size_t size, const std::nothrow_t& tag) noexcept
+{
+    return operator new(size, tag);
 }
 
 void operator delete(void* pointer) noexcept
@@ -674,7 +686,74 @@ TEST(GoldfarbIdnani, GrossExposureRowNegatesTheBudget)
 
 bool same_bits(const std::vector<double>& a, const std::vector<double>& b)
 {
-    return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size() * sizeof(double)) == 0;
+    auto bits = [](double value) { return std::bit_cast<std::uint64_t>(value); };
+    return std::ranges::equal(a, b, {}, bits, bits);
+}
+
+// The larger of the violations of the rows at x over their tolerances: at most 1 at a point that holds them all.
+double worst_violation(const Problem& problem, const std::vector<double>& x)
+{
+    double x_scale = 0.0;
+    for (double value : x)
+    {
+        x_scale = std::max(x_scale, std::fabs(value));
+    }
+    double worst = 0.0;
+    auto measure = [&](const std::vector<double>& rows, const std::vector<double>& rhs, double upper_sign)
+    {
+        for (std::size_t i = 0; i < rhs.size(); ++i)
+        {
+            std::span<const double> row = std::span<const double>(rows).subspan(i * problem.n, problem.n);
+            double slack = po::testing::dot(row, x) - rhs[i];
+            double norm = std::sqrt(po::testing::dot(row, row));
+            double violation = std::max(-slack, upper_sign * slack);
+            worst = std::max(worst, violation / po::qp::feasibility_tolerance(rhs[i], norm, x_scale));
+        }
+    };
+    measure(problem.equality_rows, problem.equality_rhs, 1.0);
+    measure(problem.inequality_rows, problem.inequality_rhs, 0.0);
+    return worst;
+}
+
+// Two equalities that disagree by 8.6 tolerances at the vertex. The second is within the tolerance of the far start,
+// and no row is passed over at the end of the second run: only a check of every equality there refuses the point.
+TEST(GoldfarbIdnani, SecondRunChecksAnEqualityAcceptedFarFromTheVertex)
+{
+    Problem problem;
+    problem.n = 3;
+    problem.hessian = {0.64573774033007225,  -0.40814247979323209, 0.018044074806067442,
+                       -0.40814247979323209, 1.2576533328969419,   0.9353627131118879,
+                       0.018044074806067442, 0.9353627131118879,   1.0272127805098688};
+    problem.linear = {887363.33163620171, 426599.68198721576, 758702.4302187626};
+    add_equality(problem, {0.0, 0.0, 1.0}, 0.19871251787723743);
+    add_equality(problem, {0.0, 0.0, 1.0000000000005831}, 0.19871251788592256);
+    add_inequality(problem, {-0.49833527437679648, -0.44600734925707508, -0.16703113392824043}, -0.68052742096755103);
+    add_inequality(problem, {-0.88234289323128678, 0.52019914495555319, -0.64683452841121936}, -0.64148365487661685);
+    add_inequality(problem, {0.47006307569963401, 0.19743788656685934, 0.2529703760465889}, 0.55295058705908884);
+    add_inequality(problem, {-0.32552251281689137, 0.5651559910135584, -0.3383868511263598}, -0.07605735665312377);
+    add_inequality(problem, {0.47006307572099643, 0.19743788656077627, 0.25297037602949196}, 0.55295058706150302);
+    Solution solution = po::qp::solve(problem);
+    EXPECT_TRUE(solution.status == Status::Infeasible || worst_violation(problem, solution.x) <= 1.0);
+}
+
+// The least-squares point of the active and the passed-over rows leaves an active one 7.7 tolerances short.
+TEST(GoldfarbIdnani, SecondRunChecksTheActiveRows)
+{
+    Problem problem;
+    problem.n = 3;
+    problem.hessian = {0.27177869142569866,   -0.087626382041073023, 0.15332050160450023,
+                       -0.087626382041073023, 0.97062293489739471,   0.13975886166817059,
+                       0.15332050160450023,   0.13975886166817059,   1.1355157400085891};
+    problem.linear = {662626.53643555834, -348063.29317637742, 652041.77940420771};
+    add_equality(problem, {-0.39983464884864683, -0.62277528244632974, -0.86178474545377293}, -0.12925140897981174);
+    add_equality(problem, {-0.39983464774711802, -0.62277528004068405, -0.8617847411188142}, -0.12925140845861216);
+    add_inequality(problem, {0.0, 0.0, 1.0}, 0.071491254058632048);
+    add_inequality(problem, {0.0, 0.0, 1.0000000949386167}, 0.071491260861385755);
+    add_inequality(problem, {0.24873003240394218, 0.38741744025762681, 0.15818321748592845}, 0.053387190594776);
+    add_inequality(problem, {-0.39983464792425188, -0.6227752804275295, -0.86178474181590714}, -1.0279851209780722);
+    add_inequality(problem, {-0.39983464774711802, -0.62277528004068405, -0.8617847411188142}, -0.12925140845861216);
+    Solution solution = po::qp::solve(problem);
+    EXPECT_TRUE(solution.status == Status::Infeasible || worst_violation(problem, solution.x) <= 1.0);
 }
 
 void expect_same_solution(const Solution& cached, const Solution& fresh)

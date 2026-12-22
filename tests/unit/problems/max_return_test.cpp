@@ -3,6 +3,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -582,6 +583,25 @@ TEST(MaxReturn, CapAtFlatFace)
     expect_constant_stretch(capped_long_only(0.5), data, 0.15456030825826172, expected);
 }
 
+// Two means 5e-15 apart: the path ends at the vertex (1, 0, 0), where the QP passes over a bound that its point holds.
+// Moving that point again by the rounding of such rows left the path without a certified crossing.
+TEST(MaxReturn, CapBesideAVertexOfTwoNearlyEqualMeans)
+{
+    Data data = Data::create(3, std::vector<double>{0.0481838358751987, -0.02743578018070121, 0.048183835875193884},
+                             std::vector<double>{0.013675327361107166, 0.012905763902518236, -0.01390178711340025,
+                                                 0.012905763902518236, 0.01219463406189179, -0.013127115361994603,
+                                                 -0.01390178711340025, -0.013127115361994603, 0.014142037777081045})
+                    .value();
+    Spec spec;
+    spec.objective = Objective::MaxReturn;
+    spec.weight_lower = {-0.1, 0.0, 0.0};
+    spec.weight_upper = {1.0, 1.0, 1.0};
+    spec.max_volatility = 0.16148463225030607;
+    Result result = po::solve(spec, data).value();
+    ASSERT_EQ(result.status, SolveStatus::Optimal);
+    EXPECT_NEAR(result.weights[0], 1.0, 1e-12);
+}
+
 // The vertex (0, 0.5, 0.5) of the leverage and the upper bounds, with and without cash.
 TEST(MaxReturn, CapAtLeverageVertex)
 {
@@ -759,7 +779,8 @@ TEST(MaxReturn, FaceShiftCashMultiplier)
 
 bool same_bits(const std::vector<double>& a, const std::vector<double>& b)
 {
-    return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size() * sizeof(double)) == 0;
+    auto bits = [](double value) { return std::bit_cast<std::uint64_t>(value); };
+    return std::ranges::equal(a, b, {}, bits, bits);
 }
 
 void expect_same_point(const po::problems::PathPoint& cached, const po::problems::PathPoint& fresh)

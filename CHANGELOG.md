@@ -11,6 +11,8 @@ From 1.0 the C ABI only grows ([docs/guide/versioning.md](docs/guide/versioning.
 
 ### Added
 
+- Tests: every result of a battery of small random and degenerate problems is certified in exact rational arithmetic
+  (`python/tests/certificate`), and CI runs the C++ tests of the library under ASan and UBSan.
 - The estimation helpers of Python and .NET take prebuilt market data, as the C++ wrapper does, so that the covariance
   is copied, validated and factored once instead of on every call (`po_data_create` is 33 ms at n = 1000, and the
   equilibrium, the Omegas and the posterior never use the factor). Python: `bl_equilibrium`, `bl_omega_he_litterman`
@@ -40,13 +42,24 @@ From 1.0 the C ABI only grows ([docs/guide/versioning.md](docs/guide/versioning.
 
 ### Fixed
 
-- The QP no longer reports `INFEASIBLE` at a degenerate vertex whose candidate row depends on an ill-conditioned
+- The QP reports `INFEASIBLE` less often at a degenerate vertex whose candidate row depends on an ill-conditioned
   active set, as at the end of an efficient-frontier sweep (`MIN_VARIANCE` with the target return at the largest the
-  bounds allow).
+  bounds allow), and the points it returns there hold every constraint within the tolerance.
+- `TRACKING_ERROR` with nearly collinear returns no longer returns `OPTIMAL` for a target return that no portfolio has:
+  the QP checks every constraint at the point it returns. The other results keep their bits.
 - `MAX_RETURN` no longer ends `NOT_CONVERGED` when the volatility cap equals the volatility of a stretch of the path
   where the weights are constant (a vertex or a face of equal means).
 - Python: `Result`, `BayesStein` and `BlackLittermanPosterior` compare and hash by identity, as `Views` does; their
   generated equality compared the arrays and raised.
+
+### Known limitations
+
+- A target return at the largest or the smallest attainable one, with several nearly equal means, can still be
+  `INFEASIBLE` (2% of the problems drawn; [validation.md](docs/guide/validation.md#exact-certification)).
+- `TRACKING_ERROR` with nearly collinear returns can be `INFEASIBLE` when every asset has the same mean and the target
+  return is that mean.
+- `MAX_RETURN` with a cap within about 1e-9 relative above the smallest volatility can be `INFEASIBLE` at
+  `cond(Sigma) = 1e8`, by the rounding of `w' Sigma w`.
 
 ## [1.1.0] - 2026-11-25
 

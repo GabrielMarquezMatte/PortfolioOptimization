@@ -47,6 +47,8 @@ instead check each result against conditions that hold if and only if it is corr
    weight without a finite bound and its sign matches the active side; an infeasible problem has NaN weights and
    multipliers; a result outlives the spec and data it was solved from; a rejected setter argument leaves the spec
    unchanged; parallel solves over the same read-only handles agree.
+7. **Exact certificates.** `python/tests/certificate` states small problems (n up to 8) in rational arithmetic and
+   bounds, without rounding, how far each result is from a correct one ([Exact certification](#exact-certification)).
 
 **Where the numbers of this document come from.** The random covariances, means and budgets of the tests come from
 `tests/unit/random_covariance.hpp` and `tests/unit/fuzz/random_problems.hpp`. Since plan 8 they use no libm
@@ -288,7 +290,7 @@ decisions, each pinned by a test in `tests/unit/problems/max_return_test.cpp` or
 
 ## Numerical decisions of the QP solver
 
-Five decisions were taken while validating the Goldfarb-Idnani implementation (`src/qp/`). Each is pinned by a test;
+Seven decisions were taken while validating the Goldfarb-Idnani implementation (`src/qp/`). Each is pinned by a test;
 the counts of problems that failed before each decision were measured on the earlier instances.
 
 - **Feasibility at the final x.** When no row is violated, the refinement step below moves `x` onto the active rows
@@ -320,6 +322,27 @@ the counts of problems that failed before each decision were measured on the ear
   `N'x - b`. One step of iterative refinement over the active set (`refine_toward_active` in
   `src/qp/active_set.hpp`) corrects `x` and the multipliers with the factorization already in hand, so the equality
   constraints and the active bounds hold to the tolerances above without a second solve.
+
+- **Candidates that hold on an ill-conditioned face.** At a vertex with more tight rows than unknowns, a candidate
+  that depends on the active rows is violated by rounding alone, and a dual step on it ends as `INFEASIBLE`. A solve
+  that fails is therefore run again passing over such candidates: those whose slack on the face of the active rows is
+  within the rounding `4 eps sum |r_k| scale_k` of the combination `r` that gives them. Three rules keep that second
+  run from returning a point that breaks a row. A candidate also counts as dependent when `||d2||` is within the
+  rounding of that combination: near equal means `|r|` is 1e7, the rounding is above `1e-12 ||d||`, and a row added on
+  it took `|r|` to 1e17 and the weights to -9.3. At the end `x` goes to the least-squares point of the active and the
+  passed-over rows together, each divided by its tolerance, because the active rows alone fix `x` only to `|r| eps`;
+  it stays where it is if every row already holds. And the check of the next item refuses the point if a row is
+  broken; the first failure then stands. Pinned by `MinVariance.TargetReturnAtTheLargestAttainable`,
+  `MinVariance.LargestTargetReturnWithNearlyEqualMeansHoldsTheBounds`,
+  `MinVariance.TargetReturnOfTwoEqualMeansBesideANearlyEqualOne`, `MaxReturn.CapBesideAVertexOfTwoNearlyEqualMeans`
+  and the two `GoldfarbIdnani.SecondRunChecks*`.
+- **Every row is checked at the point returned.** The scan does not read the equalities, the active rows nor the
+  passed-over ones. A dependent equality is accepted within the tolerance of the `x` of that moment: from a start
+  about 1e5 away, as in `TRACKING_ERROR` with two returns that differ by 4e-8, a target return 1e-7 off the only
+  attainable one was within it, and the result was `OPTIMAL`. Both runs therefore check those rows at the final `x`,
+  and a run with a broken row fails. Of 24600 problems compared before and after the check in the first run, none
+  changed a bit; of 2000 drawn with nearly collinear returns, the 48 `OPTIMAL` that missed the target became
+  `INFEASIBLE`. Pinned by `TrackingError.TargetMissedByAllPortfoliosOfCollinearReturnsIsInfeasible`.
 
 `tests/unit/qp/goldfarb_idnani_test.cpp` solves 50 random budget-and-box problems (2 to 30 variables) and requires
 the KKT conditions at 1e-10, at least 50 active bounds in total so the bounds are exercised, a redundant consistent
@@ -1588,6 +1611,87 @@ thresholds are stricter than the bands: stationarity 1e-8, feasibility 1e-9, ret
   on HEAD); `TRACKING_ERROR` identical. One script, `repro5.py`, stops with an error of its own: it passes
   `max_volatility = 0` for a case with cash (`sigma_min = 0`), which the setter rejects, on HEAD too.
 
+## Exact certification
+
+`python/tests/certificate` reads the doubles the user gave and the doubles the solver returned as rationals
+(`fractions.Fraction`) and computes on them without rounding. It shares no code with the solver and uses none of the
+library's metrics. `certify(problem, result, relative)` returns what is wrong with a result, and an empty list
+certifies it.
+
+**What each status is held to.**
+
+| Status | Refused when |
+|---|---|
+| `OPTIMAL` | a constraint is broken by more than `1e-12`, the solver's own tolerance, in the scale `max(1, abs(rhs), abs(w)max)`; or the distance to the optimum is above the limit below |
+| `OPTIMAL` with `lambda_vol = -inf` | the volatility limit is not the smallest volatility |
+| `INFEASIBLE` | the constraints hold up to the rounding of the data |
+| `UNBOUNDED` | the objective is not a ratio, a leverage is set, or no pair of weights has a free upper and a free lower side |
+| `NOT_CONVERGED` | always, but for `RISK_PARITY`, which documents such runs |
+
+The volatility is compared in the scale `max(s^2, abs(w)'abs(Sigma)abs(w))`, that of the rounding of `w'Sigma w`.
+`UNBOUNDED` is not proven: near the boundary the solver decides it by a noise threshold
+([above](#numerical-decisions-of-max_sharpe-and-max_diversification)).
+
+**The distance to the optimum** is a dual bound: for any multipliers at all it gives a lower bound on `f` over the
+feasible set, so an error in the solver's multipliers can only make the distance larger, never hide it. The
+derivations are in the docstrings of `gap.py`. The accepted distance is
+
+    64 eps cond(Sigma) scale + 1e-12 size
+
+with `scale` the largest term of `f` at the weights or of the multipliers in the bound, whose rounding the bound
+carries even where `f` is 0 (an optimum that is all cash), and `size` the largest value the terms of `f` can have at
+weights of that size, for the violation the tolerance allows. Where the multipliers are large the distance is held to
+their size and not to that of `f`: at a target return equal to the largest attainable one with two means nearly equal
+they reach `1e9`. The bound is valid for any multipliers, but this limit grows with those of the result, so at such
+vertices the certificate says little about the distance; it still holds every constraint. `RISK_PARITY` is not convex,
+so its KKT residual is measured instead and nothing is said about the distance to the global minimum.
+
+**The three zones of `INFEASIBLE`.** An exact yes or no would be the wrong question: the largest attainable return,
+computed in doubles, is above the exact one by a rounding about half of the time. A phase-one simplex gives the
+smallest violation `t` any point can have:
+
+| `t` | Accepted |
+|---|---|
+| up to `4 eps` | a point; `INFEASIBLE` is a failure |
+| above `1e-12` | `INFEASIBLE` only |
+| between | either |
+
+A volatility limit within `8 eps abs(w)'abs(Sigma)abs(w)` of the smallest variance is in the middle zone too. With a
+nearly singular covariance the terms of `w'Sigma w` cancel, and there the solver can return `INFEASIBLE` for a cap
+above the smallest volatility: up to about `1e-9` relative at `cond(Sigma) = 1e8`. For example, with
+`Sigma = [[0.04330001, 0.058455], [0.058455, 0.07891426]]` and no bounds, the cap `0.0004800076180613818` is `1e-10`
+above it and `MAX_RETURN` returns `INFEASIBLE`.
+
+**Measured** (`cond(Sigma)` of 1e2, 1e5 and 1e8 but for the vertices; Linux, GCC 13, 2026-12-22):
+
+| Problems | `OPTIMAL` results | Largest violation | Largest distance, in `eps cond(Sigma) scale` |
+|---|---|---|---|
+| Random, the nine objectives (`test_random_problems`) | 5098 | 1.5e-15 | 0.53 (`MAX_RETURN`) |
+| Degenerate: one asset, mixed infinite bounds, all cash, a fixed weight, a leverage of 1, equal means, the cap around the minimum | 1712 | 7.7e-13 | 0.28 |
+| `MIN_VARIANCE` at the largest attainable return (`test_vertex_targets`) | 400 | 2.5e-14 | 0.13 |
+
+**The verifier is tested too.** `test_certify.py` gives it altered results (moved weights, a multiplier of the wrong
+sign, a wrong status), and it refuses each. Without the solver's rule for a candidate that depends on the active rows
+and is violated only by rounding, 33 of the 400 vertices are `INFEASIBLE`, and all of them are refused.
+
+**What the battery found.** The first version of that rule returned `OPTIMAL` with a bound broken by up to `5.2e-7` in 27
+of the 400 vertices, all with two means within about `1e-5` relative, and with weights such as `-9.3` and `10.3` for the
+bounds `(0, 1)` where several means were close ([the rule as it is now](#numerical-decisions-of-the-qp-solver)). Two
+tests keep the family: `test_vertex_targets_with_clustered_means` (up to three means moved to within 1e-5 to 1e-14
+relative of another, or onto it) and `test_targets_above_the_largest_return_with_clustered_means` (the target 1e-9 above
+the largest return, which that version could also answer with `OPTIMAL`).
+
+**Known limitations.** Each was measured on problems drawn to provoke it, in runs apart from the battery.
+
+- With clustered means and the target at the largest or the smallest attainable return, a feasible problem can still be
+  `INFEASIBLE`: 150 of 7974 such problems of `MIN_VARIANCE` and `TRACKING_ERROR` (2%; 1342 without the rule), and 67 of
+  4026 of `RISK_PARITY`, which can also end there as `NOT_CONVERGED` (647) or as `OPTIMAL` with a KKT residual above the
+  limit of this section (492).
+- `MAX_RETURN` with clustered means can end as `NOT_CONVERGED`: 135 of 10000.
+- `TRACKING_ERROR` with nearly collinear returns, where every asset has the same mean and the target is that mean, can
+  be `INFEASIBLE`: 88 of 512. `test_tracking_error_with_collinear_returns` holds the targets between different means
+  and those off a common mean.
+
 ## Sources of RISK_PARITY and of the earlier numerical decisions
 
 Verified means the text was read for the claim it supports. The full list, with the pages, is in
@@ -1639,3 +1743,4 @@ Verified means the text was read for the claim it supports. The full list, with 
 | `tests/unit/capi/` | The C boundary: status codes, `po_last_error()`, null handles, the new setters and `po_data_set_returns`, ABI constants, the metrics; `c_header_check.c` compiles the header as C11 |
 | `python/tests/test_min_variance.py`, `test_qp_objectives.py` | The Python package against closed forms, `numpy` and the status contract; the frozen `Spec`, the objective identities, `MAX_RETURN` on the capital market line, the input checks of `Data` |
 | `python/tests/test_ratio_objectives.py` | `MAX_SHARPE` and `MAX_DIVERSIFICATION` against the closed forms (`numpy`), the cash weight 0, `UNBOUNDED` and `INFEASIBLE`, the leverage and its multiplier, the hash of a `Spec` with a leverage and array bounds, `sharpe_ratio` and `diversification_ratio` against `numpy` |
+| `python/tests/certificate/` | The exact certificates ([Exact certification](#exact-certification)): `test_battery.py` over random and degenerate problems of the nine objectives, `test_certify.py` over altered results, `test_rationals.py` on the arithmetic and the smallest violation by hand |

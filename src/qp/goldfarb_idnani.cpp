@@ -4,14 +4,17 @@
 #include <cmath>
 #include <cstddef>
 #include <cstring>
+#include <iterator>
 #include <limits>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <stdexcept>
 #include <utility>
 #include <vector>
 
 #include "linalg/cholesky.hpp"
+#include "linalg/qr.hpp"
 #include "qp/active_set.hpp"
 #include "qp/flat_row.hpp"
 
@@ -435,12 +438,38 @@ void take_step(State& state, ActiveConstraint& candidate, double length, bool mo
     }
 }
 
-bool is_independent_of_active(const ActiveSet& set)
+// The part of a candidate outside the active normals N is J'n+ less J'N r, and carries the rounding of that
+// combination: about eps sum |r_k| ||J'n_k||, with J'n_k the column k of the triangle.
+double combination_rounding(const ActiveSet& set)
 {
-    std::span<const double> projection = set.projection;
-    std::span<const double> outside_active = projection.subspan(set.active.size());
+    double sum = 0.0;
+    for (std::size_t k = 0; k < set.active.size(); ++k)
+    {
+        double square = 0.0;
+        for (std::size_t i = 0; i <= k; ++i)
+        {
+            double entry = set.triangle[i * set.n + k];
+            square += entry * entry;
+        }
+        sum += std::fabs(set.dual_direction[k]) * std::sqrt(square);
+    }
+    return kFaceRoundingFactor * std::numeric_limits<double>::epsilon() * sum;
+}
+
+// A candidate that depends on an ill-conditioned set of active rows can exceed the relative tolerance by the
+// rounding of its combination alone. Added as independent, it takes the point and the multipliers to about 1e16
+// times their size, so the run that passes over dependent candidates compares it with that rounding too. The first
+// run does not: its path is kept bit for bit (solve_factored).
+bool is_independent_of_active(const State& state)
+{
+    std::span<const double> projection = state.set.projection;
+    std::span<const double> outside_active = projection.subspan(state.set.active.size());
     double outside_norm = std::sqrt(dot(outside_active, outside_active));
-    return outside_norm > kRelativeTolerance * std::sqrt(dot(projection, projection));
+    if (!(outside_norm > kRelativeTolerance * std::sqrt(dot(projection, projection))))
+    {
+        return false;
+    }
+    return state.dependent == DependentCandidates::DualStep || outside_norm > combination_rounding(state.set);
 }
 
 // The directions of a unit row read one entry of each basis column (compute_unit_directions).
@@ -543,7 +572,7 @@ Progress add_constraint(const Constraints& constraints, State& state, ActiveCons
         compute_candidate_directions(constraints, state, candidate);
         double violation = slack(constraints, state, candidate.index);
         double limit = tolerance(constraints, candidate.index, max_abs(state.x));
-        bool moves_primal = is_independent_of_active(state.set);
+        bool moves_primal = is_independent_of_active(state);
         if (!moves_primal && std::fabs(violation) <= limit)
         {
             return Progress::Added;
@@ -607,13 +636,102 @@ void discard_inactive_generated(Constraints& constraints, State& state)
     std::swap(previous, kept);
 }
 
+// The equations n'dx = -slack of the active rows and of the passed-over ones (explicit rows: the family is
+// not tracked there), in the coordinates y of dx = J1 y, each divided by the tolerance of its row.
+struct TightRows
+{
+    std::vector<double> matrix;
+    std::vector<double> rhs;
+};
+
+TightRows tight_rows(const Constraints& constraints, const State& state)
+{
+    std::size_t n = constraints.n;
+    std::size_t q = state.set.active.size();
+    double x_scale = max_abs(state.x);
+    std::vector<std::size_t> indices;
+    for (const ActiveConstraint& constraint : state.set.active)
+    {
+        indices.push_back(constraint.index);
+    }
+    std::ranges::copy_if(state.passed_over, std::back_inserter(indices),
+                         [&](std::size_t index)
+                         {
+                             return !is_generated(constraints, index);
+                         });
+    TightRows tight;
+    for (std::size_t index : indices)
+    {
+        double limit = tolerance(constraints, index, x_scale);
+        for (std::size_t column = 0; column < q; ++column)
+        {
+            std::span<const double> direction =
+                std::span<const double>(state.set.basis).subspan(column * n, n);
+            tight.matrix.push_back(dot(direction, row(constraints, index)) / limit);
+        }
+        tight.rhs.push_back(-slack(constraints, state, index) / limit);
+    }
+    return tight;
+}
+
+// A passed-over candidate holds at the vertex, but the active rows alone can fix x there only to the rounding
+// of an ill-conditioned face (face_rounding), and x then breaks the candidate by as much. The rows together
+// fix it: the vertex holds all of them to rounding, so the least-squares point of their equations does too.
+// dx = J1 y keeps G x + g = N u with u += R^{-1} y, as in refine_toward_active.
+void refine_tight(const Constraints& constraints, State& state)
+{
+    std::size_t q = state.set.active.size();
+    TightRows tight = tight_rows(constraints, state);
+    if (q == 0)
+    {
+        return;
+    }
+    linalg::Qr qr = linalg::householder_qr(tight.matrix, tight.rhs.size(), q);
+    if (!linalg::has_full_column_rank(qr))
+    {
+        return;
+    }
+    std::vector<double> y = linalg::least_squares(qr, std::move(tight.rhs));
+    move_along_active(state.set, y, state.x);
+}
+
+bool holds(const Constraints& constraints, const State& state, std::size_t index, double x_scale)
+{
+    double value = slack(constraints, state, index);
+    double limit = tolerance(constraints, index, x_scale);
+    return value >= -limit && (index >= constraints.equality_count || value <= limit);
+}
+
+// The rows the scan does not read: the equalities, the active rows and the passed-over candidates. A dependent
+// equality is accepted within the tolerance of the x of that moment, which can be far larger than the final one; the
+// active rows leave their right-hand sides in refine_tight; and passing over trusts dual_direction, whose error the
+// allowance of face_rounding would hide. A generated candidate has no lasting index in passed_over
+// (discard_inactive_generated numbers the rows again): the scan generates it again if it is violated.
+bool holds_unscanned_rows(const Constraints& constraints, const State& state)
+{
+    double x_scale = max_abs(state.x);
+    auto holds_at_x = [&](std::size_t index) { return holds(constraints, state, index, x_scale); };
+    return std::ranges::all_of(std::views::iota(std::size_t{0}, constraints.equality_count), holds_at_x) &&
+           std::ranges::all_of(state.set.active, holds_at_x, &ActiveConstraint::index) &&
+           std::ranges::all_of(state.passed_over, [&](std::size_t index)
+                               { return is_generated(constraints, index) || holds_at_x(index); });
+}
+
 // The refinement moves x onto the active rows by their residuals, which carry the rounding of every step from
 // the unconstrained start: far from it, the move can leave an inactive row violated. Every row, and the family, is
 // checked again at the final x, and a violated one is added like any other candidate.
 std::optional<ActiveConstraint> violated_after_refinement(Constraints& constraints, State& state)
 {
     refine_active(constraints, state);
-    return most_violated_inequality(constraints, state);
+    std::optional<ActiveConstraint> violated = most_violated_inequality(constraints, state);
+    // Only where a row needs it: another move by the rounding of the rows can cost MAX_RETURN the crossing of its
+    // path.
+    if (!state.passed_over.empty() && (violated || !holds_unscanned_rows(constraints, state)))
+    {
+        refine_tight(constraints, state);
+        violated = most_violated_inequality(constraints, state);
+    }
+    return violated;
 }
 
 struct GeneratedEntry
@@ -703,6 +821,10 @@ Solution run_dual_method(const Problem& problem, std::span<const double> factor,
         if (!candidate)
         {
             candidate = violated_after_refinement(constraints, state);
+        }
+        if (!candidate && !holds_unscanned_rows(constraints, state))
+        {
+            return failed_solution(problem, Progress::Infeasible, state.iterations);
         }
         if (!candidate)
         {

@@ -137,6 +137,49 @@ jobs:
           PORTOPT_LIB: ${{ github.workspace }}/${{ matrix.library }}
         run: uv run --project python --python 3.14 mypy --config-file python/pyproject.toml python/src python/tests python/benchmarks
 
+  # The library and its C++ tests under AddressSanitizer and UndefinedBehaviorSanitizer; cpp.yml does the same for the
+  # C++ wrapper. Any report fails the test that raised it.
+  sanitizers:
+    name: Core tests under ASan and UBSan
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # For the `style` test, as in build-test.
+      - name: Setup Python 3.14
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+
+      # Retried for the reason given in build-test.
+      - name: Install GCC 15 and Ninja
+        run: |
+          for attempt in 1 2 3 4 5; do
+            sudo add-apt-repository -y ppa:ubuntu-toolchain-r/test && break
+            if [ "$attempt" -eq 5 ]; then exit 1; fi
+            sleep $((attempt * 15))
+          done
+          for attempt in 1 2 3 4 5; do
+            sudo apt-get -o Acquire::Retries=5 update && sudo apt-get -o Acquire::Retries=5 install -y gcc-15 g++-15 ninja-build && break
+            if [ "$attempt" -eq 5 ]; then exit 1; fi
+            sleep $((attempt * 30))
+          done
+
+      - name: Configure
+        run: |
+          cmake -S . -B build/sanitized -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_C_COMPILER=gcc-15 -DCMAKE_CXX_COMPILER=g++-15 \
+            "-DCMAKE_CXX_FLAGS=-O1 -fsanitize=address,undefined -fno-sanitize-recover=all" \
+            "-DCMAKE_SHARED_LINKER_FLAGS=-fsanitize=address,undefined" \
+            "-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address,undefined"
+
+      - name: Build
+        run: cmake --build build/sanitized --parallel
+
+      - name: Test
+        run: ctest --test-dir build/sanitized --parallel 4 --output-on-failure
+
   # From 1.0 the contract only grows: every line of the last stable release must still be in the header's contract.
   # Before the first v1.x tag base-ref prints nothing and there is nothing to compare.
   abi-base:
