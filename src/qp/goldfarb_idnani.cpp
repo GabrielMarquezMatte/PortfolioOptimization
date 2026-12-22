@@ -822,8 +822,7 @@ Solution run_dual_method(const Problem& problem, std::span<const double> factor,
         {
             candidate = violated_after_refinement(constraints, state);
         }
-        if (!candidate && dependent == DependentCandidates::PassOverHeldOnFace &&
-            !holds_unscanned_rows(constraints, state))
+        if (!candidate && !holds_unscanned_rows(constraints, state))
         {
             return failed_solution(problem, Progress::Infeasible, state.iterations);
         }

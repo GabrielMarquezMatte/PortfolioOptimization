@@ -429,6 +429,21 @@ TEST(TrackingError, IllConditionedReturnsAccepted)
     EXPECT_NEAR(tracking_error_value(data, result->weights), expected, 1e-10 * expected);
 }
 
+// Every portfolio returns 0.07, and the target is 1e-7 above. The returns of the two assets differ by 4e-8, so the
+// start is about 1e5 away, where that difference is within the tolerance.
+TEST(TrackingError, TargetMissedByAllPortfoliosOfCollinearReturnsIsInfeasible)
+{
+    Data data = Data::create(2, std::vector<double>{0.07, 0.07}, {}).value();
+    std::vector<double> returns = {0.04, 0.04000004, 0.1, 0.09999996, 0.01, 0.00999996, -0.05, -0.04999999};
+    std::vector<double> benchmark = {0.03, -0.08, 0.01, 0.01};
+    ASSERT_TRUE(data.set_returns(returns, benchmark, 4).has_value());
+    Spec spec = long_only(tracking_error());
+    spec.target_return = 0.0700001;
+    EXPECT_EQ(po::solve(spec, data).value().status, SolveStatus::Infeasible);
+    spec.target_return = 0.07;
+    EXPECT_EQ(po::solve(spec, data).value().status, SolveStatus::Optimal);
+}
+
 TEST(TrackingError, WithoutCovariance)
 {
     constexpr std::size_t periods = 30;

@@ -244,6 +244,31 @@ def test_targets_above_the_largest_return_with_clustered_means(objective: po.Obj
         assert problem.solve().status == po.SolveStatus.INFEASIBLE, problem
 
 
+def collinear_returns(random: Random, market: Market, n: int) -> list[list[float]]:
+    """The returns of the first two assets differ by 1e-8 to 1e-4 of their size."""
+    difference = random.choice((1e-8, 1e-7, 1e-6, 1e-5, 1e-4))
+    return [[row[0], row[0] + difference * row[1], *row[2:n]] for row in market.returns or []]
+
+
+@pytest.mark.parametrize("miss", [None, 1e-9, 1e-7])
+def test_tracking_error_with_collinear_returns(miss: float | None) -> None:
+    """A target between the means is reached, and one off the mean that every asset has is INFEASIBLE.
+
+    The start of the solver is far away, where its tolerance is larger than the miss.
+    """
+    random = Random(17)
+    for _ in range(100):
+        n = random.randint(2, 6)
+        market = draw_market(random, n, 1e2)
+        market, mu = replace(market, returns=collinear_returns(random, market, n)), market.mu or []
+        target, expected = min(mu) + random.random() * (max(mu) - min(mu)), OPTIMAL
+        if miss is not None:
+            market, target, expected = replace(market, mu=[mu[0]] * n), mu[0] + miss, po.SolveStatus.INFEASIBLE
+        problem = Problem(po.Objective.TRACKING_ERROR, market, {"bounds": (0.0, 1.0), "target_return": target})
+        # cond(Sigma) of the returns is up to 1e16: only the constraints and the status are held here.
+        assert checked(problem, 1e16).status == expected
+
+
 def test_largest_attainable_target() -> None:
     settings = {"bounds": (0.0, 0.4), "target_return": 0.13588319950854799}
     problem = Problem(po.Objective.MIN_VARIANCE, LARGEST_TARGET, settings)

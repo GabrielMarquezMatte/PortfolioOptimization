@@ -290,7 +290,7 @@ decisions, each pinned by a test in `tests/unit/problems/max_return_test.cpp` or
 
 ## Numerical decisions of the QP solver
 
-Six decisions were taken while validating the Goldfarb-Idnani implementation (`src/qp/`). Each is pinned by a test;
+Seven decisions were taken while validating the Goldfarb-Idnani implementation (`src/qp/`). Each is pinned by a test;
 the counts of problems that failed before each decision were measured on the earlier instances.
 
 - **Feasibility at the final x.** When no row is violated, the refinement step below moves `x` onto the active rows
@@ -331,13 +331,18 @@ the counts of problems that failed before each decision were measured on the ear
   rounding of that combination: near equal means `|r|` is 1e7, the rounding is above `1e-12 ||d||`, and a row added on
   it took `|r|` to 1e17 and the weights to -9.3. At the end `x` goes to the least-squares point of the active and the
   passed-over rows together, each divided by its tolerance, because the active rows alone fix `x` only to `|r| eps`;
-  it stays where it is if every row already holds. And the rows that the scan does not read (the equalities, the
-  active and the passed-over rows) are checked at that point; if one is broken the first failure stands. The first run
-  is unchanged, so every solve that it finishes keeps its bits. Pinned by
-  `MinVariance.TargetReturnAtTheLargestAttainable`,
+  it stays where it is if every row already holds. And the check of the next item refuses the point if a row is
+  broken; the first failure then stands. Pinned by `MinVariance.TargetReturnAtTheLargestAttainable`,
   `MinVariance.LargestTargetReturnWithNearlyEqualMeansHoldsTheBounds`,
   `MinVariance.TargetReturnOfTwoEqualMeansBesideANearlyEqualOne`, `MaxReturn.CapBesideAVertexOfTwoNearlyEqualMeans`
   and the two `GoldfarbIdnani.SecondRunChecks*`.
+- **Every row is checked at the point returned.** The scan does not read the equalities, the active rows nor the
+  passed-over ones. A dependent equality is accepted within the tolerance of the `x` of that moment: from a start
+  about 1e5 away, as in `TRACKING_ERROR` with two returns that differ by 4e-8, a target return 1e-7 off the only
+  attainable one was within it, and the result was `OPTIMAL`. Both runs therefore check those rows at the final `x`,
+  and a run with a broken row fails. Of 24600 problems compared before and after the check in the first run, none
+  changed a bit; of 2000 drawn with nearly collinear returns, the 48 `OPTIMAL` that missed the target became
+  `INFEASIBLE`. Pinned by `TrackingError.TargetMissedByAllPortfoliosOfCollinearReturnsIsInfeasible`.
 
 `tests/unit/qp/goldfarb_idnani_test.cpp` solves 50 random budget-and-box problems (2 to 30 variables) and requires
 the KKT conditions at 1e-10, at least 50 active bounds in total so the bounds are exercised, a redundant consistent
@@ -1683,10 +1688,9 @@ the largest return, which that version could also answer with `OPTIMAL`).
   4026 of `RISK_PARITY`, which can also end there as `NOT_CONVERGED` (647) or as `OPTIMAL` with a KKT residual above the
   limit of this section (492).
 - `MAX_RETURN` with clustered means can end as `NOT_CONVERGED`: 135 of 10000.
-- `TRACKING_ERROR` with nearly collinear returns can be `OPTIMAL` and miss the target return. The start is far away, and
-  an equality that depends on the active rows is accepted there within the tolerance of that far point and not read
-  again. With two assets of mean 0.07, returns that differ by 4e-8 and the target 0.0700001, which no portfolio has, the
-  result is `OPTIMAL` at a return of 0.07. The battery does not draw collinear returns.
+- `TRACKING_ERROR` with nearly collinear returns, where every asset has the same mean and the target is that mean, can
+  be `INFEASIBLE`: 88 of 512. `test_tracking_error_with_collinear_returns` holds the targets between different means
+  and those off a common mean.
 
 ## Sources of RISK_PARITY and of the earlier numerical decisions
 
