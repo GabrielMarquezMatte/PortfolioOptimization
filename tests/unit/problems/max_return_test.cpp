@@ -3,6 +3,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -759,7 +760,8 @@ TEST(MaxReturn, FaceShiftCashMultiplier)
 
 bool same_bits(const std::vector<double>& a, const std::vector<double>& b)
 {
-    return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size() * sizeof(double)) == 0;
+    auto bits = [](double value) { return std::bit_cast<std::uint64_t>(value); };
+    return std::ranges::equal(a, b, {}, bits, bits);
 }
 
 void expect_same_point(const po::problems::PathPoint& cached, const po::problems::PathPoint& fresh)

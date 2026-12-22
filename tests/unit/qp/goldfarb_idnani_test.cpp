@@ -4,11 +4,11 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
-#include <cstring>
 #include <new>
 #include <optional>
 #include <span>
@@ -52,6 +52,18 @@ void* operator new(std::size_t size)
 void* operator new[](std::size_t size)
 {
     return operator new(size);
+}
+
+// The nothrow forms take no part in the countdown. They are here because the library's own would pair another
+// allocator with the operator delete below, which AddressSanitizer rejects.
+void* operator new(std::size_t size, const std::nothrow_t&) noexcept
+{
+    return std::malloc(size == 0 ? 1 : size);
+}
+
+void* operator new[](std::size_t size, const std::nothrow_t& tag) noexcept
+{
+    return operator new(size, tag);
 }
 
 void operator delete(void* pointer) noexcept
@@ -674,7 +686,8 @@ TEST(GoldfarbIdnani, GrossExposureRowNegatesTheBudget)
 
 bool same_bits(const std::vector<double>& a, const std::vector<double>& b)
 {
-    return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size() * sizeof(double)) == 0;
+    auto bits = [](double value) { return std::bit_cast<std::uint64_t>(value); };
+    return std::ranges::equal(a, b, {}, bits, bits);
 }
 
 void expect_same_solution(const Solution& cached, const Solution& fresh)
