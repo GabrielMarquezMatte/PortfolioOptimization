@@ -164,7 +164,8 @@ Its optimum `w(t)` is piecewise affine in
 
 1. At `t = 0` it solves the minimum-variance point. `s` below `sigma_min` is `PO_SOLVE_INFEASIBLE`. Feasibility is
    decided there, once: a `Q(t)` that fails at `t > 0` has broken down along the path and is `PO_SOLVE_NOT_CONVERGED`,
-   never `PO_SOLVE_INFEASIBLE`.
+   never `PO_SOLVE_INFEASIBLE`. The comparison carries the rounding of `w' Sigma w`, which with a nearly singular
+   covariance is far above `1e-12` relative ([validation.md](validation.md#exact-certification)).
 2. It doubles `t`, from `t_1 = sigma_min^2 / |v|max` (with `sigma_min = 0`, all cash, from
    `min(s^2, max_i Sigma_ii) / |v|max`, so that a large cap does not start far past the last breakpoint; `|v|max` is
    floored at `eps`), until the volatility reaches `s`, or until the limit certificate below holds (the inactive

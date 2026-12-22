@@ -47,6 +47,8 @@ instead check each result against conditions that hold if and only if it is corr
    weight without a finite bound and its sign matches the active side; an infeasible problem has NaN weights and
    multipliers; a result outlives the spec and data it was solved from; a rejected setter argument leaves the spec
    unchanged; parallel solves over the same read-only handles agree.
+7. **Exact certificates.** `python/tests/certificate` states small problems (n up to 8) in rational arithmetic and
+   bounds, without rounding, how far each result is from a correct one ([Exact certification](#exact-certification)).
 
 **Where the numbers of this document come from.** The random covariances, means and budgets of the tests come from
 `tests/unit/random_covariance.hpp` and `tests/unit/fuzz/random_problems.hpp`. Since plan 8 they use no libm
@@ -1588,6 +1590,74 @@ thresholds are stricter than the bands: stationarity 1e-8, feasibility 1e-9, ret
   on HEAD); `TRACKING_ERROR` identical. One script, `repro5.py`, stops with an error of its own: it passes
   `max_volatility = 0` for a case with cash (`sigma_min = 0`), which the setter rejects, on HEAD too.
 
+## Exact certification
+
+`python/tests/certificate` reads the doubles the user gave and the doubles the solver returned as rationals
+(`fractions.Fraction`) and computes on them without rounding. It shares no code with the solver and uses none of the
+library's metrics. `certify(problem, result, relative)` returns what is wrong with a result, and an empty list
+certifies it.
+
+**What each status is held to.**
+
+| Status | Refused when |
+|---|---|
+| `OPTIMAL` | a constraint is broken by more than `1e-12`, the solver's own tolerance, in the scale `max(1, abs(rhs), abs(w)max)`; or the distance to the optimum is above the limit below |
+| `OPTIMAL` with `lambda_vol = -inf` | the volatility limit is not the smallest volatility |
+| `INFEASIBLE` | the constraints hold up to the rounding of the data |
+| `UNBOUNDED` | the objective is not a ratio, a leverage is set, or no pair of weights has a free upper and a free lower side |
+| `NOT_CONVERGED` | always, but for `RISK_PARITY`, which documents such runs |
+
+The volatility is compared in the scale `max(s^2, abs(w)'abs(Sigma)abs(w))`, that of the rounding of `w'Sigma w`.
+`UNBOUNDED` is not proven: near the boundary the solver decides it by a noise threshold
+([above](#numerical-decisions-of-max_sharpe-and-max_diversification)).
+
+**The distance to the optimum** is a dual bound: for any multipliers at all it gives a lower bound on `f` over the
+feasible set, so an error in the solver's multipliers can only make the distance larger, never hide it. The
+derivations are in the docstrings of `gap.py`. The accepted distance is
+
+    64 eps cond(Sigma) scale + 1e-12 size
+
+with `scale` the largest term of `f` at the weights or of the multipliers in the bound, whose rounding the bound
+carries even where `f` is 0 (an optimum that is all cash), and `size` the largest value the terms of `f` can have at
+weights of that size, for the violation the tolerance allows. Where the multipliers are large the distance is held to
+their size and not to that of `f`: at a target return equal to the largest attainable one with two means nearly equal
+they reach `1e9`. `RISK_PARITY` is not convex, so its KKT residual is measured instead and nothing is said about the
+distance to the global minimum.
+
+**The three zones of `INFEASIBLE`.** An exact yes or no would be the wrong question: the largest attainable return,
+computed in doubles, is above the exact one by a rounding about half of the time. A phase-one simplex gives the
+smallest violation `t` any point can have:
+
+| `t` | Accepted |
+|---|---|
+| up to `4 eps` | a point; `INFEASIBLE` is a failure |
+| above `1e-12` | `INFEASIBLE` only |
+| between | either |
+
+A volatility limit within `8 eps abs(w)'abs(Sigma)abs(w)` of the smallest variance is in the middle zone too. With a
+nearly singular covariance the terms of `w'Sigma w` cancel, and there the solver can return `INFEASIBLE` for a cap
+above the smallest volatility: up to about `1e-9` relative at `cond(Sigma) = 1e8`. For example, with
+`Sigma = [[0.04330001, 0.058455], [0.058455, 0.07891426]]` and no bounds, the cap `0.0004800076180613818` is `1e-10`
+above it and `MAX_RETURN` returns `INFEASIBLE`.
+
+**Measured** (`cond(Sigma)` of 1e2, 1e5 and 1e8 but for the vertices; Linux, GCC 13, 2026-12-22):
+
+| Problems | `OPTIMAL` results | Largest violation | Largest distance, in `eps cond(Sigma) scale` |
+|---|---|---|---|
+| Random, the nine objectives (`test_random_problems`) | 5098 | 1.5e-15 | 0.53 (`MAX_RETURN`) |
+| Degenerate: one asset, mixed infinite bounds, all cash, a fixed weight, a leverage of 1, equal means, the cap around the minimum | 1712 | 7.7e-13 | 0.28 |
+| `MIN_VARIANCE` at the largest attainable return (`test_vertex_targets`) | 400 | 5.2e-7 | 0.13 |
+
+**The verifier is tested too.** `test_certify.py` gives it altered results (moved weights, a multiplier of the wrong
+sign, a wrong status), and it refuses each. Without the solver's rule for a candidate that depends on the active rows
+and is violated only by rounding, 33 of the 400 vertices are `INFEASIBLE`, and all of them are refused.
+
+**A known defect.** At those vertices, when two means differ by about `1e-5` relative or less, an `OPTIMAL` result can
+break a bound by more than the tolerance: 27 of the 400, by up to `5.2e-7`. For example, `mu = [0.0700000001, 0.07,
+0.14]`, `Sigma = diag(0.04, 0.09, 0.16)`, bounds `(0, 0.45)` and the target `0.10150000004500002` give the weight
+`0.450000215`. `test_vertex_targets_with_nearly_equal_means_hold_their_bounds` is marked as an expected failure and
+fails once the defect is gone.
+
 ## Sources of RISK_PARITY and of the earlier numerical decisions
 
 Verified means the text was read for the claim it supports. The full list, with the pages, is in
@@ -1639,3 +1709,4 @@ Verified means the text was read for the claim it supports. The full list, with 
 | `tests/unit/capi/` | The C boundary: status codes, `po_last_error()`, null handles, the new setters and `po_data_set_returns`, ABI constants, the metrics; `c_header_check.c` compiles the header as C11 |
 | `python/tests/test_min_variance.py`, `test_qp_objectives.py` | The Python package against closed forms, `numpy` and the status contract; the frozen `Spec`, the objective identities, `MAX_RETURN` on the capital market line, the input checks of `Data` |
 | `python/tests/test_ratio_objectives.py` | `MAX_SHARPE` and `MAX_DIVERSIFICATION` against the closed forms (`numpy`), the cash weight 0, `UNBOUNDED` and `INFEASIBLE`, the leverage and its multiplier, the hash of a `Spec` with a leverage and array bounds, `sharpe_ratio` and `diversification_ratio` against `numpy` |
+| `python/tests/certificate/` | The exact certificates ([Exact certification](#exact-certification)): `test_battery.py` over random and degenerate problems of the nine objectives, `test_certify.py` over altered results, `test_rationals.py` on the arithmetic and the smallest violation by hand |

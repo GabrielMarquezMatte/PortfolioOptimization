@@ -11,6 +11,8 @@ From 1.0 the C ABI only grows ([docs/guide/versioning.md](docs/guide/versioning.
 
 ### Added
 
+- Tests: every result of a battery of small random and degenerate problems is certified in exact rational arithmetic
+  (`python/tests/certificate`), and CI runs the C++ tests of the library under ASan and UBSan.
 - The estimation helpers of Python and .NET take prebuilt market data, as the C++ wrapper does, so that the covariance
   is copied, validated and factored once instead of on every call (`po_data_create` is 33 ms at n = 1000, and the
   equilibrium, the Omegas and the posterior never use the factor). Python: `bl_equilibrium`, `bl_omega_he_litterman`
@@ -47,6 +49,13 @@ From 1.0 the C ABI only grows ([docs/guide/versioning.md](docs/guide/versioning.
   where the weights are constant (a vertex or a face of equal means).
 - Python: `Result`, `BayesStein` and `BlackLittermanPosterior` compare and hash by identity, as `Views` does; their
   generated equality compared the arrays and raised.
+
+### Known limitations
+
+- A target return at the largest attainable one, with two means that differ by about 1e-5 relative or less, can end as
+  `OPTIMAL` with a bound broken by up to 5.2e-7 ([validation.md](docs/guide/validation.md#exact-certification)).
+- `MAX_RETURN` with a cap within about 1e-9 relative above the smallest volatility can be `INFEASIBLE` at
+  `cond(Sigma) = 1e8`, by the rounding of `w' Sigma w`.
 
 ## [1.1.0] - 2026-11-25
 
