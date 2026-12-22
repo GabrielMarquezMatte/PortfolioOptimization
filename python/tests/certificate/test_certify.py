@@ -1,3 +1,5 @@
+import math
+from collections.abc import Callable
 from dataclasses import replace
 from fractions import Fraction
 from random import Random
@@ -5,6 +7,7 @@ from typing import Any
 
 import numpy as np
 import pytest
+from certify import Feasibility, certify, feasibility_of
 from exact_problem import RATIOS, Market, Problem, covariance_of, excess_of, quadratic_of
 from feasibility import TOLERANCE
 from gap import kkt_residual, minimum_variance, numerator_of, optimality_gap
@@ -147,3 +150,95 @@ def test_kkt_residual_refuses_a_multiplier_off_its_bound() -> None:
     wrong = replace(problem.solve(), bound_multipliers=np.array([0.1, 0.0, 0.0]))
     with pytest.raises(ValueError, match="bound multiplier 0"):
         kkt_residual(problem, wrong)
+
+
+BOXED = Problem(po.Objective.MIN_VARIANCE, Market(cov=COV), {"bounds": (0.0, 0.6)})
+
+
+def test_a_true_result_is_certified() -> None:
+    assert certify(BOXED, BOXED.solve(), LIMIT) == []
+    assert certify(risk_parity(), risk_parity().solve(), LIMIT) == []
+
+
+@pytest.mark.parametrize(
+    ("kind", "change"),
+    [
+        ("violation", lambda r: replace(r, weights=r.weights + np.array([1e-9, 0.0, 0.0]))),
+        ("gap", lambda r: replace(r, weights=r.weights + np.array([-1e-3, 1e-3, 0.0]))),
+        ("gap", lambda r: replace(r, budget_multiplier=-r.budget_multiplier)),
+        ("status", lambda r: replace(r, status=po.SolveStatus.INFEASIBLE)),
+        ("status", lambda r: replace(r, status=po.SolveStatus.UNBOUNDED)),
+        ("status", lambda r: replace(r, status=po.SolveStatus.NOT_CONVERGED)),
+    ],
+)
+def test_a_tampered_result_is_refused(kind: str, change: Callable[[po.Result], po.Result]) -> None:
+    failures = certify(BOXED, change(BOXED.solve()), LIMIT)
+    assert [failure for failure in failures if failure.startswith(kind)]
+
+
+def test_nan_weights_are_a_failure() -> None:
+    result = replace(BOXED.solve(), weights=np.full(3, np.nan))
+    assert certify(BOXED, result, LIMIT) == ["violation: the weights are not finite"]
+
+
+def test_a_tampered_risk_parity_is_refused() -> None:
+    problem = risk_parity()
+    result = problem.solve()
+    off_bound = replace(result, bound_multipliers=np.array([0.1, 0.0, 0.0]))
+    assert [failure for failure in certify(problem, off_bound, LIMIT) if failure.startswith("kkt")]
+    off_point = replace(result, budget_multiplier=result.budget_multiplier + 1e-3)
+    assert [failure for failure in certify(problem, off_point, LIMIT) if failure.startswith("kkt")]
+    # RISK_PARITY documents runs that stop without a point.
+    assert certify(problem, replace(result, status=po.SolveStatus.NOT_CONVERGED), LIMIT) == []
+
+
+def test_an_unbounded_ratio_needs_a_pair_of_free_sides() -> None:
+    unbounded = po.SolveStatus.UNBOUNDED
+    free = Problem(po.Objective.MAX_SHARPE, THREE, {})
+    assert certify(free, replace(free.solve(), status=unbounded), LIMIT) == []
+    for settings in ({"leverage": 2.0}, {"bounds": (0.0, math.inf)}, {"bounds": (-math.inf, 1.0)},
+                     {"bounds": ([-math.inf, 0.0, 0.0], [math.inf, 1.0, 1.0])}):
+        held = Problem(po.Objective.MAX_SHARPE, THREE, settings)
+        assert certify(held, replace(held.solve(), status=unbounded), LIMIT)
+
+
+def test_a_vertical_frontier_needs_a_cap_at_the_minimum() -> None:
+    problem = Problem(po.Objective.MAX_RETURN, THREE, {"max_volatility": 0.25})
+    result = replace(problem.solve(), volatility_multiplier=-math.inf)
+    assert [failure for failure in certify(problem, result, LIMIT) if failure.startswith("status")]
+
+
+@pytest.mark.parametrize(
+    ("upper", "expected"),
+    [(0.5, Feasibility.FEASIBLE), (0.5 - 1e-14, Feasibility.BORDERLINE), (0.4, Feasibility.INFEASIBLE)],
+)
+def test_feasibility_zones(upper: float, expected: Feasibility) -> None:
+    assert feasibility_of(Problem(po.Objective.MIN_VARIANCE, IDENTITY, {"bounds": (0.0, upper)})) == expected
+
+
+@pytest.mark.parametrize(
+    ("volatility", "expected"),
+    [(0.8, Feasibility.FEASIBLE), (0.5**0.5 * (1 - 1e-13), Feasibility.BORDERLINE), (0.7, Feasibility.INFEASIBLE)],
+)
+def test_feasibility_zones_of_the_volatility(volatility: float, expected: Feasibility) -> None:
+    market = replace(IDENTITY, mu=[0.1, 0.2])
+    assert feasibility_of(Problem(po.Objective.MAX_RETURN, market, {"max_volatility": volatility})) == expected
+    assert feasibility_of(Problem(po.Objective.RISK_PARITY, market, {"target_volatility": volatility})) == expected
+
+
+def test_feasibility_zones_of_the_ratios() -> None:
+    long_only = {"bounds": (0.0, 1.0)}
+    for mean, expected in ((0.1, Feasibility.FEASIBLE), (0.0, Feasibility.BORDERLINE), (-0.1, Feasibility.INFEASIBLE)):
+        market = replace(IDENTITY, mu=[mean, mean])
+        assert feasibility_of(Problem(po.Objective.MAX_SHARPE, market, long_only)) == expected
+    cash_held = Problem(po.Objective.MAX_SHARPE, replace(THREE, risk_free=0.02), {"bounds": (0.1, 1.0)})
+    assert feasibility_of(cash_held) == Feasibility.INFEASIBLE
+
+
+def test_infeasible_is_accepted_only_when_true() -> None:
+    capped = Problem(po.Objective.MIN_VARIANCE, IDENTITY, {"bounds": (0.0, 0.4)})
+    losing = Problem(po.Objective.MAX_SHARPE, replace(THREE, risk_free=0.2), {"bounds": (0.0, 1.0)})
+    for problem in (capped, losing):
+        result = problem.solve()
+        assert result.status == po.SolveStatus.INFEASIBLE
+        assert certify(problem, result, LIMIT) == []
