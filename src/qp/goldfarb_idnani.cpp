@@ -724,14 +724,14 @@ std::optional<ActiveConstraint> violated_after_refinement(Constraints& constrain
 {
     refine_active(constraints, state);
     std::optional<ActiveConstraint> violated = most_violated_inequality(constraints, state);
-    if (state.passed_over.empty() || (!violated && holds_unscanned_rows(constraints, state)))
-    {
-        return violated;
-    }
     // Only where a row needs it: another move by the rounding of the rows can cost MAX_RETURN the crossing of its
     // path.
-    refine_tight(constraints, state);
-    return most_violated_inequality(constraints, state);
+    if (!state.passed_over.empty() && (violated || !holds_unscanned_rows(constraints, state)))
+    {
+        refine_tight(constraints, state);
+        violated = most_violated_inequality(constraints, state);
+    }
+    return violated;
 }
 
 struct GeneratedEntry
